@@ -1,0 +1,16 @@
+--Sameer
+if(not exists(select 1 from sys.columns where name = 'PrintFooterOnEachPage' and Object_ID=Object_ID('dbo.COM_BluetoothPrintingLayout')))
+begin
+	ALTER TABLE COM_BluetoothPrintingLayout ADD PrintFooterOnEachPage bit default 0 with values;
+end
+
+if(not exists(select 1 from sys.columns where name = 'NextPageSpaces' and Object_ID=Object_ID('dbo.COM_BluetoothPrintingLayout')))
+begin
+	ALTER TABLE COM_BluetoothPrintingLayout ADD NextPageSpaces int;
+end
+
+--khaja
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Result','SubmittedInfo',0,'',0,0,'dcAlpha205',0,'O')
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Result','InvoiceIdentifier',0,'',0,0,'dcAlpha200',0,'O')

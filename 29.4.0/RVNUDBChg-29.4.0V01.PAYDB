@@ -1,0 +1,98 @@
+-- SHASHANK
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50051]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_DocCCData_COM_CC50051] FOREIGN KEY([dcCCNID51])
+REFERENCES [dbo].[COM_CC50051] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50051]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData] CHECK CONSTRAINT [FK_COM_DocCCData_COM_CC50051]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50052]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_DocCCData_COM_CC50052] FOREIGN KEY([dcCCNID52])
+REFERENCES [dbo].[COM_CC50052] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50052]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData] CHECK CONSTRAINT [FK_COM_DocCCData_COM_CC50052]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50053]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_DocCCData_COM_CC50053] FOREIGN KEY([dcCCNID53])
+REFERENCES [dbo].[COM_CC50053] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50053]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData] CHECK CONSTRAINT [FK_COM_DocCCData_COM_CC50053]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50068]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_DocCCData_COM_CC50068] FOREIGN KEY([dcCCNID68])
+REFERENCES [dbo].[COM_CC50068] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50068]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData] CHECK CONSTRAINT [FK_COM_DocCCData_COM_CC50068]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50069]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_DocCCData_COM_CC50069] FOREIGN KEY([dcCCNID69])
+REFERENCES [dbo].[COM_CC50069] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50069]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData] CHECK CONSTRAINT [FK_COM_DocCCData_COM_CC50069]
+
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50073]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_DocCCData_COM_CC50073] FOREIGN KEY([dcCCNID73])
+REFERENCES [dbo].[COM_CC50073] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_DocCCData_COM_CC50073]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_DocCCData]'))
+ALTER TABLE [dbo].[COM_DocCCData] CHECK CONSTRAINT [FK_COM_DocCCData_COM_CC50073]
+
+---------------------------------------------------
+
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50051]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_CCCCData_COM_CC50051] FOREIGN KEY([CCNID51])
+REFERENCES [dbo].[COM_CC50051] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50051]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData] CHECK CONSTRAINT [FK_COM_CCCCData_COM_CC50051]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50052]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_CCCCData_COM_CC50052] FOREIGN KEY([CCNID52])
+REFERENCES [dbo].[COM_CC50052] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50052]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData] CHECK CONSTRAINT [FK_COM_CCCCData_COM_CC50052]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50053]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_CCCCData_COM_CC50053] FOREIGN KEY([CCNID53])
+REFERENCES [dbo].[COM_CC50053] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50053]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData] CHECK CONSTRAINT [FK_COM_CCCCData_COM_CC50053]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50068]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_CCCCData_COM_CC50068] FOREIGN KEY([CCNID68])
+REFERENCES [dbo].[COM_CC50068] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50068]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData] CHECK CONSTRAINT [FK_COM_CCCCData_COM_CC50068]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50069]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_CCCCData_COM_CC50069] FOREIGN KEY([CCNID69])
+REFERENCES [dbo].[COM_CC50069] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50069]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData] CHECK CONSTRAINT [FK_COM_CCCCData_COM_CC50069]
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50073]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData]  WITH CHECK ADD  CONSTRAINT [FK_COM_CCCCData_COM_CC50073] FOREIGN KEY([CCNID73])
+REFERENCES [dbo].[COM_CC50073] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CCCCData_COM_CC50073]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CCCCData]'))
+ALTER TABLE [dbo].[COM_CCCCData] CHECK CONSTRAINT [FK_COM_CCCCData_COM_CC50073]
+
+-------------------------------------------
+
+IF NOT EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CC50054_COM_CC50052]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CC50054]'))
+ALTER TABLE [dbo].[COM_CC50054]  WITH CHECK ADD  CONSTRAINT [FK_COM_CC50054_COM_CC50052] FOREIGN KEY([ComponentID])
+REFERENCES [dbo].[COM_CC50052] ([NodeID])
+
+IF  EXISTS (SELECT * FROM sys.foreign_keys WHERE object_id = OBJECT_ID(N'[dbo].[FK_COM_CC50054_COM_CC50052]') AND parent_object_id = OBJECT_ID(N'[dbo].[COM_CC50054]'))
+ALTER TABLE [dbo].[COM_CC50054] CHECK CONSTRAINT [FK_COM_CC50054_COM_CC50052]

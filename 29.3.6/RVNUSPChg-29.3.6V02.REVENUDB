@@ -1,0 +1,4325 @@
+--Ikram
+GO
+/****** Object:  StoredProcedure [dbo].[spDoc_SetPostedDocuments]    Script Date: 25-11-2026 15:03:48 ******/
+IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[spDoc_SetPostedDocuments]') AND type in (N'P', N'PC'))
+DROP PROCEDURE [dbo].[spDoc_SetPostedDocuments]
+GO
+/****** Object:  StoredProcedure [dbo].[spDoc_SetPostedDocuments]    Script Date: 25-11-2026 15:03:48 ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[spDoc_SetPostedDocuments]') AND type in (N'P', N'PC'))
+BEGIN
+EXEC dbo.sp_executesql @statement = N' 
+CREATE procedure [dbo].[spDoc_SetPostedDocuments]
+@SaveXML NVARCHAR(MAX),
+@HoldXML NVARCHAR(MAX),
+@PostonConversionDate bit,
+@LockWhere NVARCHAR(max)='''',
+@AP varchar(10)='''',
+@CompanyGUID NVARCHAR(50), 
+@sysinfo NVARCHAR(MAX), 
+@UserName nvarchar(50),    
+@UserID INT,
+@RoleID int,
+@LangID INT
+AS  
+BEGIN TRANSACTION
+BEGIN TRY  
+SET NOCOUNT ON;  
+
+	DECLARE @XML XML,@DocumentType INT,@TypeID INT,@CCID INT,@I INT,@Cnt INT,@DOCNumber NVARCHAR(MAX),@CreditAccountID INT,@ConDate float,@docseq int
+	,@AccDocDetails INT ,@status int,@DocID INT,@CostCenterID INT,@IsDiscounted bit,@Columnname nvarchar(100),@dimWiseCurr int
+	,@DebitAccountID INT,@oldPDCStatus int,@billwiseVNO nvarchar(200),@BillWiseDocType int,@sql nvarchar(max),@InterOnCDate nvarchar(50)
+	DECLARE @DoCPrefix nvarchar(50),@ABBR nvarchar(50),@NewVoucherNO nvarchar(200),@retValue int,@NID INT,@ExchRate float,@WID INT,@wLvl int
+	Declare @LocationID INT,@DivisionID INT,@Acc INT,@Series int,@Action int,@PostedDate datetime,@PrefValue nvarchar(50),@tempDocid int,@tempccid int
+	declare @vouNO nvarchar(200),@OldvouNO nvarchar(200),@seqno int,@oldstatus int,@Dupl INT,@Dt float,@BillDate FLOAT,@NewBillDate FLOAT,@baseCurr int
+	declare @temptype int ,@tempcr INT,@tempdr INT,@tempbid INT,@PrefCheqReturn nvarchar(50),@Adb INT,@penalty float,@Decimals nvarchar(10)
+	DECLARE @AuditTrial BIT,@HistoryStatus nvarchar(50),@CCCols nvarchar(max),@CCreplCols nvarchar(max),@NumCols nvarchar(max),@TextCols nvarchar(max),@IsReplace int,@IsHold bit,@LinkedDB INT,@LinkedCr INT
+	declare @HoldDim int,@HoldDimID INT,@HoldDateField nvarchar(20),@HoldDate nvarchar(20),@HoldDateRemarksField nvarchar(20),@HoldDateRemarks nvarchar(max)
+	Declare @DocCol nvarchar(max),@TablCol nvarchar(max),@table nvarchar(max),@fid int,@dttemp datetime,@docOrder int,@refccid int,@refNodeid int,@InterCompanyJVDoc INT
+	Declare @PdcDoc nvarchar(max),@InterDOc nvarchar(max),@ConDoc nvarchar(max),@BounceDoc nvarchar(max),@clearonConvert bit,@refAccid INT,@BRDim nvarchar(max)
+	
+	declare @ddxml nvarchar(max),@bxml nvarchar(max),@return_value int,@ddID INT,@RefID int,@Prefix nvarchar(200),@AUTOCCID INT,@DetIDS nvarchar(max),@CCStatusID int,@TEmpWid INT   
+
+	declare @preftble table(name nvarchar(200),value nvarchar(max),ccid int)
+	insert into @preftble
+	SELECT Name,Value,0 FROM ADM_GlobalPreferences WITH(NOLOCK) 
+	WHERE name in(''EnableCrossDimension'',''DimensionwiseCurrency'',''BaseCurrency'',''OnOpbConvert'',''OnOpbBounce'',''ClearonConvert'',''DecimalsinAmount'',''Intermediate PDC'',''IntermediatePDConConversionDate''
+	,''PDCBounceResonDim'',''PDCHoldDimension'',''PDCHoldDate'',''PDCHoldRemarks'',''enableChequeReturnHistory'',''Dont Change PDC Bank On Convert'')
+	
+	SET @InterCompanyJVDoc=0
+	select @InterCompanyJVDoc=Value from [dbo].[COM_CostCenterPreferences] WITH(NOLOCK)
+	WHERE [CostCenterID]=95 AND Name=''InterCompanyJVDoc'' and value<>'''' AND ISNUMERIC(value)=1
+		
+	set @dimWiseCurr=0
+	select @dimWiseCurr=isnull(value,0) from @preftble 
+	where  Name=''DimensionwiseCurrency'' and ISNUMERIC(value)=1 and CONVERT(INT,value)>50000
+	
+	SELECT @baseCurr=Value FROM @preftble WHERE Name=''BaseCurrency''
+						
+	SELECT @Decimals=Value FROM @preftble WHERE Name=''DecimalsinAmount''
+	
+	if exists(SELECT Value FROM @preftble WHERE Name=''ClearonConvert'' and Value=''true'')
+		set @clearonConvert=1
+	else
+		set @clearonConvert=0	
+
+	set @CCCols=''''
+	select @CCCols =@CCCols +a.name+'','' from sys.columns a
+	join sys.tables b on a.object_id=b.object_id
+	where b.name=''COM_DocCCData''  and a.name like ''dcCCNID%'' and a.name not in(''AccDocDetailsID'',''INVDocDetailsID'',''DocCCDataID'')
+	order by a.name
+	set @CCreplCols=''''
+	select @CCreplCols =@CCreplCols +a.name+'','' from sys.columns a
+	join sys.tables b on a.object_id=b.object_id
+	where b.name=''COM_ChequeReturn''  and a.name like ''dcCCNID%'' 
+	order by a.name
+	set @NumCols=''''
+	select @NumCols =@NumCols +a.name+'','' from sys.columns a
+	join sys.tables b on a.object_id=b.object_id
+	where b.name=''COM_DocNumData''  and a.name not in(''AccDocDetailsID'',''INVDocDetailsID'',''DocNumDataID'')
+
+	set @TextCols=''''
+	select @TextCols =@TextCols +a.name+'','' from sys.columns a
+	join sys.tables b on a.object_id=b.object_id
+	where b.name=''COM_DocTextData''  and a.name not in(''AccDocDetailsID'',''INVDocDetailsID'',''DocTextDataID'')
+
+	set @Dt=convert(float,getdate())
+
+	SET @XML=@SaveXML
+	select @PrefValue=value from @preftble  where name=''Intermediate PDC''
+	select @InterOnCDate=value from @preftble  where name=''IntermediatePDConConversionDate''
+		
+	Declare @TBL TABLE(ID INT IDENTITY(1,1),AccDocDetailsID INT,STATUS INT,PostedDate datetime,[Action] int,CreditAccountID INT,DebitAccountID INT,Dupl INT,IsReplace int,IsHold bit,Penalty float,isLock bit,BRDIM nvarchar(max),DocXML XML,WID INT,WLvl int)
+	Declare @XMLNode XML,@ACCDetailsID Int
+	insert into @TBL
+	select X.value(''@ID'',''INT''),X.value(''@StatusID'',''INT'') ,X.value(''@PostedDate'',''DATETIME''),X.value(''@ACTION'',''int'')
+	,X.value(''@CreditAccountID'',''INT''),X.value(''@DebitAccountID'',''INT''),X.value(''@Dupl'',''INT'') ,X.value(''@IsReplace'',''int'') ,X.value(''@IsHold'',''bit'')
+	,isnull(X.value(''@Penalty'',''Float''),0),0,X.value(''@BRDim'',''nvarchar(max)''), X.query(''AutoPOstXML''),X.value(''@WID'',''INT''),X.value(''@WLvl'',''INT'')
+	from @XMl.nodes(''/XML/Row'') as Data(X)
+	
+	IF @HoldXML!='''' OR exists (select ID FROM @TBL where IsHold=1)
+	BEGIN
+		SELECT @HoldDim=Value FROM @preftble  where Name=''PDCHoldDimension''
+		set @HoldDim=@HoldDim-50000
+		SELECT @HoldDateField=Value FROM @preftble  where Name=''PDCHoldDate''
+		SELECT @HoldDateRemarksField=Value FROM @preftble  where Name=''PDCHoldRemarks''
+	END
+	
+	DECLARE @DocDate float,@DAllowLockData BIT ,@DLockCC INT ,@AllowLockData BIT,@LockCC INT,@LockCCValues nvarchar(max)
+
+	SELECT @AllowLockData=CONVERT(BIT,Value) FROM ADM_GlobalPreferences with(nolock) WHERE Name=''Lock Data Between'' 
+	IF (@AllowLockData=1)  
+	BEGIN   		
+		SELECT @LockCC=CONVERT(INT,Value) FROM ADM_GlobalPreferences with(nolock) WHERE Name=''LockCostCenters'' and isnumeric(Value)=1  
+	END	
+	
+	select @I=1,@Cnt=count(*) from @TBL
+	--select * from @TBL
+	while(@I<=@Cnt)
+	Begin 
+		set @IsReplace=0
+		set @BRDim=''''
+		select @PostedDate=PostedDate,@status=STATUS,@Action=Action,@Acc=AccDocDetailsID,@penalty=Penalty
+		 ,@CreditAccountID=CreditAccountID,@DebitAccountID=DebitAccountID,@Dupl=Dupl,@IsReplace=isnull(IsReplace,0),@IsHold=isnull(IsHold,0)
+		 ,@BRDim=BRDim , @XMLNode=DocXML,@ACCDetailsID = AccDocDetailsID,@WID=WID,@WLvl=WLvl
+		  from @TBL where ID=@I
+		
+		set @ConDoc=null
+		set @InterDOc=null
+		set @BounceDoc=null
+		 
+		if(@Action=2)
+		BEGIN
+				select @NID=0,@CostCenterID=CostCenterID,@DocID=DocID  
+				from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+				
+				select @CCID=ConvertAs from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+				
+				select @DocDate=DocDate from ACC_DocDetails with(nolock) 
+				where refccid=400 and RefNodeID=@Acc and CostCenterID=@CCID
+		
+		END
+		ELSE
+		BEGIN 
+			select @NID=0,@DocDate=case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+												when @PostedDate is not null then convert(float,@PostedDate)
+											 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+											 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+											 else DocDate end,@CostCenterID=CostCenterID,@DocID=DocID  from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+		END
+		
+		if(dbo.fnCOM_HasAccess(@RoleID,43,193)=0 and (SELECT PrefValue FROM COM_DocumentPreferences WITH(NOLOCK) where CostCenterID=@CostCenterID and  PrefName=''OverrideLock'')<>''true'')  
+		BEGIN  
+			IF (@AllowLockData=1)  
+			BEGIN   
+				IF exists(select LockID from ADM_LockedDates WITH(NOLOCK) where isEnable=1 
+				 and @DocDate between FromDate and ToDate and CostCenterID=0)
+				BEGIN  
+					if(@LockCC is null or @LockCC=0)  
+						SET @NID=-125    
+					else if(@LockCC>50000)  
+					BEGIN  
+						SELECT @LockCCValues=CONVERT(nvarchar,Value) FROM ADM_GlobalPreferences with(nolock) WHERE Name=''LockCostCenterNodes''  
+
+						set @LockCCValues= rtrim(@LockCCValues)  
+						set @LockCCValues=substring(@LockCCValues,0,len(@LockCCValues)- charindex('','',reverse(@LockCCValues))+1)  
+
+						set @sql =''if exists (select a.AccDocDetailsID FROM  [COM_DocCCData] a WITH(NOLOCK)  
+						join [ACC_DocDetails] b with(nolock) on a.AccDocDetailsID=b.AccDocDetailsID  
+						WHERE b.CostCenterID=''+convert(nvarchar,@CostCenterID)+'' AND b.docid=''+convert(nvarchar,@DocID)+'' and a.dcccnid''+convert(nvarchar,(@LockCC-50000))+'' in(''+@LockCCValues+''))  
+						SET @NID=-125 ''   
+						EXEC sp_executesql @sql,N''@NID INT OUTPUT'',@NID output
+					END  
+				END      
+			END  
+  
+			if(@LockWhere <>'''')
+			BEGIN
+				if(@LockWhere like ''<XML%'')
+				BEGIN
+					set @XML=@LockWhere	
+					DECLARE @TEMPLockWhere NVARCHAR(MAX)			
+					select @TEMPLockWhere=isnull(X.value(''@where'',''nvarchar(max)''),''''),@LockCCValues=isnull(X.value(''@join'',''nvarchar(max)''),'''')
+					from @XML.nodes(''/XML'') as Data(X)    		         
+					set @sql =''if exists (select a.CostCenterID from Acc_DocDetails a WITH(NOLOCK)
+						join COM_DocCCData b WITH(NOLOCK) on a.AccDocDetailsID=b.AccDocDetailsID
+						join ADM_DimensionWiseLockData c  WITH(NOLOCK) on ''+convert(nvarchar(max),@DocDate)+'' between c.fromdate and c.todate and c.isEnable=1 ''+@LockCCValues+''
+						where  a.CostCenterID=''+convert(nvarchar,@CostCenterID)+'' AND a.docid=''+convert(nvarchar,@DocID)+@TEMPLockWhere+'')  
+						SET @NID=-125 ''  
+				END
+				ELSE
+				BEGIN
+					set @sql =''if exists (select a.CostCenterID from Acc_DocDetails a WITH(NOLOCK)
+						join COM_DocCCData b WITH(NOLOCK) on a.AccDocDetailsID=b.AccDocDetailsID
+						join ADM_DimensionWiseLockData c  WITH(NOLOCK) on ''+convert(nvarchar(max),@DocDate)+'' between c.fromdate and c.todate and c.isEnable=1
+						where  a.CostCenterID=''+convert(nvarchar,@CostCenterID)+'' AND a.docid=''+convert(nvarchar,@DocID)+@LockWhere+'')  
+						SET @NID=-125 '' 
+				END	
+				print @sql
+				EXEC sp_executesql @sql,N''@NID INT OUTPUT'',@NID output
+			END
+			
+			SELECT @DAllowLockData=CONVERT(BIT,PrefValue) FROM COM_DocumentPreferences WITH(NOLOCK) where CostCenterID=@CostCenterID and  PrefName=''Lock Data Between''  
+			IF (@DAllowLockData=1)  
+			BEGIN  
+				SELECT @DLockCC=CONVERT(INT,PrefValue) FROM COM_DocumentPreferences WITH(NOLOCK) where CostCenterID=@CostCenterID and  PrefName=''LockCostCenters'' and isnumeric(PrefValue)=1  
+
+				IF exists(select LockID from ADM_LockedDates WITH(NOLOCK) where isEnable=1 
+				 and @DocDate between FromDate and ToDate and CostCenterID=@CostCenterID)  
+				BEGIN  
+					if(@DLockCC is null or @DLockCC=0)  
+						SET @NID=-125  
+					else if(@DLockCC>50000)  
+					BEGIN  
+						SELECT @LockCCValues=CONVERT(INT,PrefValue) FROM COM_DocumentPreferences with(nolock) WHERE CostCenterID=@CostCenterID and  PrefName=''LockCostCenterNodes''  
+
+						set @LockCCValues= rtrim(@LockCCValues)  
+						set @LockCCValues=substring(@LockCCValues,0,len(@LockCCValues)- charindex('','',reverse(@LockCCValues))+1)  
+
+						set @sql =''if exists (select a.AccDocDetailsID FROM  [COM_DocCCData] a WITH(NOLOCK)  
+						join [ACC_DocDetails] b with(nolock) on a.AccDocDetailsID=b.AccDocDetailsID  
+						WHERE b.CostCenterID=''+convert(nvarchar,@CostCenterID)+'' AND b.docid=''+convert(nvarchar,@DocID)+'' and a.dcccnid''+convert(nvarchar,(@DLockCC-50000))+'' in(''+@LockCCValues+''))  
+						SET @NID=-125 ''  
+						EXEC sp_executesql @sql,N''@NID INT OUTPUT'',@NID output
+					END   
+				END         
+			END  
+
+			--Intermediate Document DocDate Checking
+			if(exists (SELECT Name FROM ADM_GlobalPreferences with(nolock) WHERE Name=''ConsiderIntermediateDocsinLockDates'' and isnull(Value,''false'')=''true''))
+			begin
+				if(@AllowLockData=1 and @NID<>-125 and @Action in(0,1,3))
+				begin
+					Declare @IntermediateDocDate float
+					if(@Action=1)--Convert
+					begin
+						set @IntermediateDocDate=(select case when @InterOnCDate is null or @InterOnCDate ='''' or @InterOnCDate<>''true'' THEN DocDate --convert(float,@PostedDate)
+							 when @PostonConversionDate=1 then floor(convert(float,getdate()))
+							 when @PostedDate is not null then convert(float,@PostedDate)
+							 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+							 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+							 else DocDate end  from ACC_DocDetails with(nolock) where  AccDocDetailsID =@Acc)
+					end
+					else if(@Action=0)--Bounce,Replace,Replace/Partial
+					begin
+						set @IntermediateDocDate=(select top 1 DocDate from ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeID=@Acc)
+					end
+					else if(@Action=3)--Cancel
+					begin
+						set @IntermediateDocDate=(select top 1 DocDate from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc)
+					end
+					--print ''@IntermediateDocDate''
+					--print convert(datetime,@IntermediateDocDate)
+					IF(@IntermediateDocDate is not null)
+					BEGIN
+						IF exists(select LockID from ADM_LockedDates WITH(NOLOCK) where isEnable=1 
+									and @IntermediateDocDate between FromDate and ToDate and CostCenterID=0)
+						BEGIN  
+							IF(@LockCC is null or @LockCC=0)  
+								SET @NID=-125    
+							ELSE IF(@LockCC>50000)  
+							BEGIN  
+								SELECT @LockCCValues=CONVERT(nvarchar,Value) FROM ADM_GlobalPreferences with(nolock) WHERE Name=''LockCostCenterNodes''  
+
+								set @LockCCValues= rtrim(@LockCCValues)  
+								set @LockCCValues=substring(@LockCCValues,0,len(@LockCCValues)- charindex('','',reverse(@LockCCValues))+1)  
+
+								set @sql =''if exists (select a.AccDocDetailsID FROM  [COM_DocCCData] a WITH(NOLOCK)  
+								join [ACC_DocDetails] b with(nolock) on a.AccDocDetailsID=b.AccDocDetailsID  
+								WHERE b.CostCenterID=''+convert(nvarchar,@CostCenterID)+'' AND b.docid=''+convert(nvarchar,@DocID)+'' and a.dcccnid''+convert(nvarchar,(@LockCC-50000))+'' in(''+@LockCCValues+''))  
+								SET @NID=-125 ''   
+								EXEC sp_executesql @sql,N''@NID INT OUTPUT'',@NID output
+							END  
+						END  
+					END
+				end
+			end
+			--
+		END  
+		
+		if @NID=-125
+		begin
+			update @TBL set isLock=1 where ID=@I
+			set @I=@I+1;
+			continue
+		end
+		
+		if not exists(select name from @preftble where ccid=@CostCenterID and name=''AuditTrial'')
+		BEGIN
+			insert into @preftble
+			SELECT PrefName,PrefValue,@CostCenterID FROM COM_DocumentPreferences with(nolock)
+			WHERE CostCenterID=@CostCenterID and PrefName in(''AuditTrial'',''Defaultprefix'',''DiscDoc'')
+		END
+		
+		
+		SET @AuditTrial=0
+		SELECT @AuditTrial=CONVERT(BIT,value) FROM @preftble 
+		WHERE ccid=@CostCenterID and name=''AuditTrial''
+
+		IF (@AuditTrial=1 or @PrefValue=''true'')  
+		BEGIN 
+				if(@Action=3)
+					set @HistoryStatus=''Suspend''
+				else if(@Action=1)
+					set @HistoryStatus=''Convert''
+				else if(@Action=2)
+					set @HistoryStatus=''UnConvert''
+				else if(@Action=0)
+					set @HistoryStatus=''Bounce''
+				else if(@Action=6)
+					set @HistoryStatus=''Hold''
+								
+				EXEC @retValue = [spDOC_SaveHistory]      
+					@DocID =@DocID ,
+					@HistoryStatus=@HistoryStatus,
+					@Ininv =0,
+					@ReviseReason ='''',
+					@LangID =@LangID,
+					@UserName=@UserName,
+					@ModDate=@Dt,
+					@CCID=0,
+					@AP=@AP,
+					@sysinfo=@sysinfo
+		END
+		
+		if(@Action=3)
+		begin
+			 select @CostCenterID=CostCenterID,@DocID=DocID,@temptype=DocumentType,@IsDiscounted=IsDiscounted  
+			 from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+
+			 exec @retValue=[spDOC_SuspendAccLineWise]
+					@CostCenterID =@CostCenterID,
+					@DocID =@DocID,
+					@AccID =@Acc,    					
+					@Remarks ='''',
+					@UserID=@UserID ,    
+					@UserName =@UserName,
+					@RoleID=@RoleID,
+					@LangID =  @LangID ,
+					@AP=@AP,
+					@sysinfo=@sysinfo
+			
+		
+			set @I=@I+1;
+			continue
+		end
+		ELSE if(@Action=6)
+		begin
+			if(@WLvl is null)
+				set @WLvl=1
+				
+			set @SQL=''update ACC_DocDetails 
+			 set HoldStatus=1,HoldTillDate=''+convert(nvarchar(max),convert(float,@PostedDate))
+			 if(@WID>0)
+				set @SQL=@SQL+'',StatusID=371,WorkFlowStatus=371,WorkFlowLevel=''+convert(nvarchar(max),@WLvl)+'',WorkflowID=''+convert(nvarchar(max),@WID)
+			 set @SQL=@SQL+'' 
+			 where AccDocDetailsID=''+convert(nvarchar(max),@Acc)
+			exec(@SQL)
+			set @I=@I+1;
+			continue
+		end
+		
+		
+		if(@IsHold=1)
+		begin
+			set @SQL=''update com_docccdata set dcCCNID''+convert(nvarchar,@HoldDim)+''=1 where AccDocDetailsID=''+convert(nvarchar,@Acc)
+			if(@HoldDateField!='''' or @HoldDateRemarksField!='''')
+			begin
+				set @SQL=@SQL+''
+				update com_doctextdata set ''
+				if(@HoldDateField!='''')
+					set @SQL=@SQL+''dcAlpha''+convert(nvarchar,@HoldDateField)+''=null''				
+				if(@HoldDateRemarksField!='''')
+				begin
+					if(@HoldDateField!='''')
+						set @SQL=@SQL+'',''
+					set @SQL=@SQL+''dcAlpha''+convert(nvarchar,@HoldDateRemarksField)+''=null''
+				end
+				set @SQL=@SQL+'' where AccDocDetailsID=''+convert(nvarchar,@Acc)
+			end
+			exec(@SQL)
+		end
+		
+		set @Adb=@DebitAccountID 		
+			
+		select @docOrder=DocOrder,@CostCenterID=CostCenterID,@PdcDoc=VoucherNo,@temptype=DocumentType,@IsDiscounted=IsDiscounted  
+		,@refccid=refccid,@refNodeid =refNodeid 
+		from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+		
+		if(@docOrder=6 and @refccid=400 and exists(select value from @preftble  where name=''EnableCrossDimension'' and value=''true''))
+		BEGIn
+			
+			select @refAccid=AccDocDetailsID
+			from ACC_DocDetails with(nolock) 
+			where refccid=@refccid and refNodeid =@refNodeid  and AccDocDetailsID<>@Acc and linkedAccDocDetailsID is null
+			and DocOrder=5
+			
+			exec @retValue = [spDoc_SetCrossDimDoc]
+			@Action =@Action,
+			@Acc =@refAccid,
+			@PostedDate =@PostedDate,
+			@PostonConversionDate=@PostonConversionDate,
+			@CompanyGUID=@CompanyGUID ,    
+			@UserName=@UserName ,    
+			@UserID=@UserID ,
+			@RoleID=@RoleID ,
+			@LangID=@LangID ,
+			@AP=@AP,
+			@sysinfo=@sysinfo
+			
+			
+			if(@retValue=-999)
+				return -999
+		END
+		
+		
+		if(@IsDiscounted=1 and @temptype=19 and @Action=1)
+		begin			
+				select @DebitAccountID=pdcDiscountAccount from ACC_Accounts WITH(NOLOCK)
+				where accountid=@DebitAccountID 			
+		end
+		 
+		if(@Action=1)
+		begin
+			if(select case when documenttype=16 then OpPdcStatus else StatusID end from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc)=@status
+			begin
+				set @I=@I+1;
+				continue
+			end
+			if(@temptype=16)
+			BEGIN
+				set @CCID=0
+				select @CCID=isnull(value,0) from @preftble 
+				where  Name=''OnOpbConvert'' and ISNUMERIC(value)=1 and CONVERT(INT,value)>40000
+				set @Series=0
+			END	
+			else
+				select @CCID=ConvertAs,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+			select @TypeID=DocumentTypeID,@DocumentType=DocumentType,@ABBR=DocumentAbbr from ADM_DOCUMENTTYPES with(nolock) where CostCenterId=@CCID						
+			set @status=369
+			
+		end
+		else if(@Action=0)
+		begin 
+			if(@temptype=16)
+			BEGIN
+				select @oldPDCStatus=OpPdcStatus from ACC_DocDetails with(nolock)
+				where AccDocDetailsID=@Acc
+				
+				if(@oldPDCStatus=369)
+					UPDATE A 
+					SET A.StatusID = 429 
+					FROM ACC_DocDetails A WITH(NOLOCK)
+					where A.RefCCID=400 and A.RefNodeID=@Acc 
+			END	
+			ELSE
+			begin
+				select @oldPDCStatus=StatusID from ACC_DocDetails with(nolock)
+				where AccDocDetailsID=@Acc
+				
+				if(@oldPDCStatus=369)
+				begin
+					if (select count(*) from sys.columns a
+					join sys.tables b on a.object_id=b.object_id
+					where b.name=''COM_DocTextData''  and a.name in(''dcAlpha48'',''dcAlpha49'',''dcAlpha47'',''dcAlpha50''))=4
+					BEGIN		
+						set @sql =''select @ConDoc=dcAlpha48,@InterDOc=dcAlpha49 from COM_DocTextData with(nolock)
+						where AccDocDetailsID=''+convert(nvarchar(max),@Acc)
+						EXEC sp_executesql @sql,N''@ConDoc nvarchar(max) OUTPUT,@InterDOc nvarchar(max) OUTPUT'',@ConDoc output,@InterDOc output
+					END
+					
+					select @vouNO=voucherNo from ACC_DocDetails with(nolock)
+					where RefCCID=400 and RefNodeID=@Acc
+					select @OldvouNO=voucherNo,@BillDate=DocDate,@seqno=DocSeqNo,@oldstatus=StatusID,@DocumentType=DocumentType 
+					from ACC_DocDetails with(nolock)
+					where AccDocDetailsID=@Acc
+				 
+					update B
+					set B.docno=@OldvouNO,B.DocDate=@BillDate,B.DocType=@DocumentType,B.StatusID=429,B.ConvertedDate=NUll
+					FROM com_billWise B WITH(NOLOCK)
+					where B.docno=@vouNO and B.DocSeqNo=@seqno
+					
+					update B
+					set B.Refdocno=@OldvouNO,B.refDocDate=@BillDate,B.RefStatusID=429
+					FROM com_billWise B WITH(NOLOCK)
+					where B.Refdocno=@vouNO and B.RefDocSeqNo=@seqno
+					
+					UPDATE A 
+					SET A.StatusID = 429 
+					FROM ACC_DocDetails A WITH(NOLOCK)
+					where A.RefCCID=400 and A.RefNodeID=@Acc 
+					
+				end	
+			END
+			 select @PrefCheqReturn=value from @preftble 
+			 where name=''enableChequeReturnHistory''
+			 if( @PrefCheqReturn is not null and @PrefCheqReturn=''true'')
+			 begin
+			 
+				set @sql=''insert into COM_ChequeReturn(DocNo,DocSeqNo,AccountID,AdjAmount,AdjCurrID,AdjExchRT,AmountFC,
+				DocDate,DocDueDate,DocType,IsNewReference,Narration,IsDocPDC,CompanyGUID,GUID,CreatedBy,''+@CCreplCols+''CreatedDate)
+				select VoucherNo,DocSeqNo,case when documenttype=16 then DebitAccount when (IsNegative is null or IsNegative=0) and DocumentType in(14,15,23) THEN DebitAccount 
+											   when (IsNegative is null or IsNegative=0) and DocumentType in(18,19,22) THEN CreditAccount 
+											   when IsNegative is not null and IsNegative=1 and DocumentType in(14,15,23) THEN CreditAccount
+											   when IsNegative is not null and IsNegative=1 and DocumentType in(18,19,22) THEN  DebitAccount end 
+				, case when documenttype=16 then Amount when (IsNegative is null or IsNegative=0) and DocumentType in(14,15,23) THEN Amount 
+											   when (IsNegative is null or IsNegative=0) and DocumentType in(18,19,22) THEN (Amount*-1) 
+											   when IsNegative is not null and IsNegative=1 and DocumentType in(14,15,23) THEN (Amount*-1)
+											   when IsNegative is not null and IsNegative=1 and DocumentType in(18,19,22) THEN  Amount end,CurrencyID,ExchangeRate,AmountFC,DocDate,DueDate,DocumentType,1,'''''''',0,
+											   
+											   ''''''+convert(nvarchar(max),@CompanyGUID)+'''''',newid(),''''''+convert(nvarchar(max),@UserName)+'''''',
+											   ''+@CCreplCols+''
+											   convert(float,getdate())
+				from ACC_DocDetails a WITH(nolock)
+				join dbo.COM_DocCCData b WITH(nolock) on a.AccDocDetailsID=b.AccDocDetailsID
+				where a.AccDocDetailsID = ''+convert(nvarchar(max),@Acc )
+				exec(@sql)
+			 end
+			 
+			if(@temptype=16)
+			BEGIN
+				set @CCID=0
+				select @CCID=isnull(value,0) from @preftble 
+				where  Name=''OnOpbBounce'' and ISNUMERIC(value)=1 and CONVERT(INT,value)>40000				
+				set @Series=0
+			END	
+			else	
+				select @CCID=Bounce,@Series=BounceSeries from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+			select @TypeID=DocumentTypeID,@DocumentType=DocumentType,@ABBR=DocumentAbbr from ADM_DOCUMENTTYPES WITH(NOLOCK) where CostCenterId=@CCID						
+			set @status=429
+		end
+		else if(@Action=2)
+		begin
+			set @status=370
+			select @CostCenterID=CostCenterID,@OldvouNO=voucherNo,@BillDate=DocDate,@seqno=DocSeqNo,@oldstatus=StatusID,@DocumentType=DocumentType,@IsDiscounted=IsDiscounted 
+			from ACC_DocDetails with(nolock)
+			where AccDocDetailsID=@Acc
+						
+			if(@IsDiscounted=1)
+				set  @status=439
+				
+			select @CCID=ConvertAs,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+			if(@PrefValue=''true'')
+			begin
+				select @CCID=IntermediateConvertion,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+			end
+				 
+			select @vouNO=voucherNo,@seqno=DocSeqNo from ACC_DocDetails with(nolock)
+			where RefCCID=400 and RefNodeID=@Acc and CostCenterID=@CCID
+			
+		
+			if(@oldstatus=429)
+			begin
+				delete from COM_ChequeReturn
+				where docno=@OldvouNO and DocSeqNo=@seqno
+				
+				delete from COM_ChequeReturn
+				where Refdocno=@OldvouNO and RefDocSeqNo=@seqno
+				
+				update B
+				set B.docno=@OldvouNO,B.DocDate=@BillDate,B.StatusID=@status,B.AdjAmount=AdjAmount,B.AmountFC=AmountFC,B.DocType=@DocumentType
+				FROM com_billWise B WITH(NOLOCK)
+				where B.docno=@vouNO and B.DocSeqNo=@seqno
+				
+				select @CCID=Bounce,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+				select @DocumentType=DocumentType,@ABBR=DocumentAbbr from ADM_DOCUMENTTYPES with(nolock) where CostCenterId=@CCID						
+				
+				select @OldvouNO=voucherNo,@seqno=DocSeqNo from ACC_DocDetails with(nolock)
+				where refccid=400 and refnodeid=@Acc and CostCenterID=@CCID
+			
+				delete B from com_billWise B WITH(NOLOCK)
+				where B.docno=@OldvouNO and B.DocSeqNo=@seqno and B.DocType=@DocumentType
+				
+				set @ccid=0
+				set @docid=0
+				select @ccid=CostCenterID,@docid=DocID from INV_DocDetails with(nolock)
+				where RefCCID=400 and RefNodeID=@Acc
+				if(@ccid>0 and @docid>0)
+				BEGIN
+					 EXEC @retValue = [dbo].[spDOC_DeleteInvDocument]  
+						 @CostCenterID = @ccid,  
+						 @DocPrefix = '''',  
+						 @DocNumber = '''',
+						 @DocID=@docid,
+						 @UserID = @UserID,  
+						 @UserName = @UserName,  
+						 @LangID = @LangID,
+						 @RoleID=@RoleID
+				END		 
+			end
+			else if(@oldstatus=369)
+			begin
+				update B
+				set B.docno=@OldvouNO,B.DocDate=@BillDate,B.DocType=@DocumentType,B.StatusID=@status,B.ConvertedDate=NUll
+				FROM com_billWise B WITH(NOLOCK)
+				where B.docno=@vouNO and B.DocSeqNo=@seqno
+				
+				if exists(select Refdocno from com_billWise	with(nolock) where Refdocno=@vouNO and RefDocSeqNo=@seqno)
+				BEGIN	
+					update B
+					set B.Refdocno=NULL,B.RefDocSeqNo=NULL,B.IsNewReference=1,B.RefStatusID=null
+					FROM com_billWise B WITH(NOLOCK)
+					where B.Refdocno=@vouNO and B.RefDocSeqNo=@seqno
+				END
+			end
+			
+			set @CCID=0
+			SELECT @CCID=value FROM @preftble  
+			WHERE ccid=@CostCenterID and name=''DiscDoc'' and value<>'''' and isnumeric(value)=1
+
+			delete D from [COM_DocCCData] D WITH(NOLOCK)
+			where AccDocDetailsID is not null and AccDocDetailsID in(select AccDocDetailsID from ACC_DocDetails with(nolock)
+			where RefCCID=400 and RefNodeID=@Acc and CostCenterID<>@CCID AND CostCenterID<>@InterCompanyJVDoc)
+			
+			delete D from [COM_DocNumData] D WITH(NOLOCK)
+			where AccDocDetailsID is not null and AccDocDetailsID in(select AccDocDetailsID from ACC_DocDetails with(nolock)
+			where RefCCID=400 and RefNodeID=@Acc and CostCenterID<>@CCID AND CostCenterID<>@InterCompanyJVDoc)
+			
+			delete D from [COM_DocTextData] D WITH(NOLOCK)
+			where AccDocDetailsID is not null and AccDocDetailsID in (select AccDocDetailsID from ACC_DocDetails with(nolock)
+			where RefCCID=400 and RefNodeID=@Acc and CostCenterID<>@CCID AND CostCenterID<>@InterCompanyJVDoc)
+			
+			delete D from [COM_DocID] D WITH(NOLOCK)
+			where ID in (select docid from ACC_DocDetails with(nolock)
+			where RefCCID=400 and RefNodeID=@Acc and CostCenterID<>@CCID AND CostCenterID<>@InterCompanyJVDoc) 
+
+			delete D from ACC_DocDetails D WITH(NOLOCK)
+			where RefCCID=400 and RefNodeID=@Acc and CostCenterID<>@CCID AND CostCenterID<>@InterCompanyJVDoc
+			
+			UPDATE A 
+			SET A.ConvertedDate=NUll
+			FROM ACC_DocDetails A WITH(NOLOCK)
+			where A.AccDocDetailsID=@Acc or A.LinkedAccDocDetailsID=@Acc
+			
+		end
+		--select * from adm_globalpreferences
+		if(@Action=1)
+		begin
+			set @tempbid=0
+			declare @BankAccountID INT,@tempAccID INT,@ChangeCheck bit
+		    select @tempcr=case when IsNegative=1 THEN DebitAccount else CreditAccount end,@tempdr=case when IsNegative=1 THEN CreditAccount else DebitAccount end,@temptype=DocumentType,@tempbid=BankAccountID from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+			select @ChangeCheck=Value from @preftble  where Name=''Dont Change PDC Bank On Convert''
+			if(@temptype=16)
+			BEGIN
+				set @CreditAccountID =@tempdr
+				set @DebitAccountID  =@tempbid
+			END
+			
+			IF(@ChangeCheck=0)
+			BEGIN
+				if(@PrefValue=''True'' and ((@temptype=19 and @Adb<>@tempbid) or (@temptype=14 and @CreditAccountID<>@tempbid) ))
+				begin
+				
+					if(@temptype=19)
+					begin
+					
+					if exists(select accounttypeid from ACC_Accounts with(nolock) where AccountID=@Adb and accounttypeid in(2,3))
+					begin
+						set @BankAccountID=@Adb
+						select @tempAccID=PDCReceivableAccount from ACC_Accounts with(nolock) where AccountID=@Adb
+						 IF(@tempAccID is null or @tempAccID <=1)
+							RAISERROR(''-365'',16,1)									
+					end
+							UPDATE A 
+							SET A.DebitAccount = @tempAccID ,A.BankAccountID=@BankAccountID
+							FROM ACC_DocDetails A WITH(NOLOCK)
+							where A.AccDocDetailsID=@Acc 
+							set @tempdr=@tempAccID
+					end
+					else 
+					begin
+						if exists(select accounttypeid from ACC_Accounts with(nolock) where AccountID=@CreditAccountID and accounttypeid in(2,3))
+						begin
+							set @BankAccountID=@CreditAccountID
+							select @tempAccID=PDCPayableAccount from ACC_Accounts with(nolock) where AccountID=@CreditAccountID
+							 IF(@tempAccID is null or @tempAccID <=1)
+								RAISERROR(''-366'',16,1)				
+						end
+							UPDATE A 
+							SET A.CreditAccount = @tempAccID ,A.BankAccountID=@BankAccountID
+							FROM ACC_DocDetails A WITH(NOLOCK)
+							where A.AccDocDetailsID=@Acc 
+							set @tempcr=@tempAccID
+					end
+				end
+				else if(@PrefValue<>''True'')
+				begin
+					if(@temptype=19 and @tempdr<>@DebitAccountID )
+					begin
+							UPDATE A 
+							SET A.DebitAccount = @Adb 
+							FROM ACC_DocDetails A WITH(NOLOCK)
+							where A.AccDocDetailsID=@Acc 
+					end
+					else if(@temptype=14 and @tempcr<>@CreditAccountID)
+					begin
+							UPDATE A 
+							SET A.CreditAccount = @CreditAccountID 
+							FROM ACC_DocDetails A WITH(NOLOCK)
+							where A.AccDocDetailsID=@Acc 
+					end
+				end
+			END
+			if(@PrefValue=''True'')
+			begin
+				if(@temptype=19)
+				begin
+					set @CreditAccountID=@tempdr 
+				end
+				else if(@temptype=14)
+				begin
+					set @DebitAccountID=@tempcr
+				end		
+			end	
+		end
+		ELSE if(@temptype=16 and @Action=0)
+		BEGIN			
+		    select @tempcr=case when IsNegative=1 THEN DebitAccount else CreditAccount end,@tempdr=case when IsNegative=1 THEN CreditAccount else DebitAccount end,@temptype=DocumentType,@tempbid=BankAccountID 
+		    ,@tempdr=Description
+		    from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+			
+			set @CreditAccountID =@tempbid
+			set @DebitAccountID  =@tempdr
+			 
+		END
+		--select * from COM_CostCenterCodeDef
+		--UPDATING PRESENT DOC status
+		if(@temptype=16)
+			UPDATE A 
+			SET A.OpPdcStatus = @status 
+			FROM ACC_DocDetails A WITH(NOLOCK)
+			where A.AccDocDetailsID=@Acc or A.LinkedAccDocDetailsID=@Acc
+		ELSE	
+			UPDATE A 
+			SET A.StatusID = @status 
+			FROM ACC_DocDetails A WITH(NOLOCK)
+			where A.AccDocDetailsID=@Acc or A.LinkedAccDocDetailsID=@Acc
+		
+		if(@Action=1 or @Action=0)
+		begin
+			--Inserting New DoC
+			if(@Dupl is not null and @Dupl>0)
+			BEGIN
+				SELECT @DocID=DocID,@DoCPrefix=DocPrefix ,@DOCNumber=DocNumber,@NewVoucherNO=[VoucherNo]
+				FROM ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeID=@Dupl and [CostCenterID]=@CCID
+			END
+			ELSE
+			BEGIN
+	    		--SELECT @DocID=ISNULL(MAX(DocID),0)+1 FROM ACC_DocDetails 
+				
+ 				if(@DoCPrefix is null)
+				begin 
+					set	@DoCPrefix=''''
+				end
+				
+				if(@Series=2)
+				begin
+					select @DOCNumber=DocNumber,@DoCPrefix=DocPrefix,@docseq=DocseqNo,@dttemp =case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end  from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+					
+					if exists(SELECT value FROM @preftble 
+					WHERE ccid=@CostCenterID and name=''Defaultprefix'' and value=''true'')
+					BEGIN
+						if not exists(select CCID from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID and IsDefault=1)
+						and (select count(SeriesNo) from  (select SeriesNo from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID
+						group by SeriesNo) as t)>1
+						BEGIN
+							RAISERROR(''-564'',16,1)
+						END
+
+						set @DoCPrefix=''''
+						EXEC [sp_GetDocPrefix] '''',@dttemp,@CCID,@DoCPrefix output,@Acc
+						
+					END
+					
+					
+					
+					if(@DoCPrefix='''')
+					begin
+						set @DoCPrefix=convert(nvarchar(50), @DOCNumber)+''/''
+					end
+					else
+					begin
+						set @DoCPrefix=@DoCPrefix+convert(nvarchar(50), @DOCNumber)+''/''
+					end	
+					
+					set @DOCNumber=@docseq
+					
+					set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+
+					if exists(select docid from ACC_DocDetails with(nolock) where DocNumber=convert(nvarchar(50),@DOCNumber) and DocPrefix=@DoCPrefix and [CostCenterID]=@CCID)
+					begin
+						RAISERROR(''-373'',16,1)
+					end
+				end
+				else if(@Series=0)
+				begin	
+					select @DoCPrefix=DocPrefix,@dttemp =case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end 
+					from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc          
+
+					if exists(SELECT value FROM @preftble 
+					WHERE ccid=@CostCenterID and name=''Defaultprefix'' and value=''true'')
+					BEGIN
+						if not exists(select CCID from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID and IsDefault=1)
+						and (select count(SeriesNo) from  (select SeriesNo from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID
+						group by SeriesNo) as t)>1
+						BEGIN
+							RAISERROR(''-564'',16,1)
+						END
+
+						set @DoCPrefix=''''
+						EXEC [sp_GetDocPrefix] '''',@dttemp,@CCID,@DoCPrefix output,@Acc
+						
+						
+					END
+		
+					 if  NOT EXISTS(SELECT CurrentCodeNumber FROM COM_CostCenterCodeDef with(nolock) WHERE CostCenterID=@CCID AND CodePrefix=@DocPrefix)    
+					 begin 
+						 set @DOCNumber=1
+						 select @DOCNumber=isnull(prefvalue,1) from com_documentpreferences WITH(NOLOCK)
+						 WHERE CostCenteriD=@CCID and prefname=''StartNoForNewPrefix''
+						 and prefvalue is not null and prefvalue<>'''' and prefvalue<>''0''
+						 
+						 select  @LocationID=dcCCNID2,@DivisionID=dcCCNID1 from COM_DocCCData with(nolock) where AccDocDetailsID=@Acc
+						 INSERT INTO COM_CostCenterCodeDef(CostCenteriD,FeatureiD,CodePrefix,CodeNumberRoot,CodeNumberInc,CurrentCodeNumber,CodeNumberLength,GUID,CreatedBy,CreatedDate,Location,Division)    
+						 VALUES(@CCID,@CCID,@DocPrefix,@DOCNumber,1,@DOCNumber,len(@DOCNumber),Newid(),@UserName,convert(float,getdate()),@LocationID,@DivisionID)    
+					end   
+					else
+					begin		 
+						select  @DOCNumber=CurrentCodeNumber+1,@fid=CodeNumberLength from Com_CostCenterCodeDef with(nolock) 
+						where CodePrefix=@DoCPrefix  and CostCenterID=@CCID
+						
+						while(len(@DOCNumber)<@fid)    
+						begin    
+							SET @DocNumber=''0''+@DOCNumber
+						end  
+						
+						 UPDATE T SET T.CurrentCodeNumber=CurrentCodeNumber+1 
+						 FROM Com_CostCenterCodeDef T WITH(NOLOCK)
+						 where T.CodePrefix=@DoCPrefix  and T.CostCenterID=@CCID
+					end
+					if(@DoCPrefix='''')
+					begin
+						set @NewVoucherNO=@ABBR+''-''+convert(nvarchar(50), @DOCNumber)
+					end
+					else
+					begin
+						set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+					end
+				end
+				else
+				begin
+					select @DOCNumber=DocNumber,@DoCPrefix=DocPrefix from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+				 
+					if(@DoCPrefix='''')
+					begin
+							set @NewVoucherNO=@ABBR+''-''+convert(nvarchar(50), @DOCNumber)
+					end
+					else
+					begin
+							set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+					end			
+						
+					if exists(select docid from ACC_DocDetails with(nolock) where DocNumber=convert(nvarchar(50),@DOCNumber) and DocPrefix=@DoCPrefix and [CostCenterID]=@CCID)
+					begin
+						RAISERROR(''-373'',16,1)
+					end
+				end
+				
+				
+				--To Get Auto generate DocID
+				INSERT INTO COM_DocID(DocNo,[CompanyGUID],[GUID],SysInfo)
+				VALUES(@NewVoucherNO,@CompanyGUID,Newid(),@sysinfo)
+				SET @DocID=@@IDENTITY
+				
+				if  NOT EXISTS(SELECT CurrentCodeNumber FROM COM_CostCenterCodeDef with(nolock) WHERE CostCenterID=@CCID AND CodePrefix=@DocPrefix)    
+				begin 
+					 select  @LocationID=dcCCNID2,@DivisionID=dcCCNID1 from COM_DocCCData with(nolock) where AccDocDetailsID=@Acc
+					 INSERT INTO COM_CostCenterCodeDef(CostCenteriD,FeatureiD,CodePrefix,CodeNumberRoot,CodeNumberInc,CurrentCodeNumber,CodeNumberLength,GUID,CreatedBy,CreatedDate,Location,Division)    
+					 VALUES(@CCID,@CCID,@DocPrefix,1,1,1,1,Newid(),@UserName,convert(float,getdate()),@LocationID,@DivisionID)    				 
+				end   	
+				
+			END   		
+			
+			
+			
+			if(@CCID=0)
+			BEGIN
+				RAISERROR(''-394'',16,1)
+			END
+			
+			if not (@Action=1 and @PrefValue=''True'' and (@tempbid is null or @tempbid=0))
+			BEGIN
+				select @tempDocid=DocID,@tempccid=Costcenterid from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+				if not exists(select * from COM_Files WITH(NOLOCK) where  FeatureID=@CCID  and FeaturePK=@DocID)			
+				BEGIN
+					insert into COM_Files(FilePath,ActualFileName,RelativeFileName,FileExtension,IsProductImage,FeatureID,FeaturePK,CompanyGUID
+					,GUID,CreatedBy,CreatedDate,ModifiedBy,ModifiedDate,FileDescription,CostCenterID,AllowInPrint,IsDefaultImage
+					,RowSeqNo,ColName,LocationID,DivisionID,ValidTill,RefNo,HasThumb,RefNum,Remarks,DocNo,Type,IssueDate,status,IsSign,FolderPath)
+					select FilePath,ActualFileName,RelativeFileName,FileExtension,IsProductImage,@CCID,@DocID,CompanyGUID
+					,GUID,CreatedBy,CreatedDate,ModifiedBy,ModifiedDate,FileDescription,@CCID,AllowInPrint,IsDefaultImage
+					,RowSeqNo,ColName,LocationID,DivisionID,ValidTill,RefNo,HasThumb,RefNum,Remarks,DocNo,Type,IssueDate,status,IsSign,FolderPath
+					from COM_Files WITH(NOLOCK)
+					where FeatureID=@tempccid  and FeaturePK=@tempDocid
+				END	 
+
+			set @billwiseVNO=@NewVoucherNO
+			set @BillWiseDocType=@DocumentType
+			
+			INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								     
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   								   
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,BRS_Status,ClearanceDate,BankAccountID,AP)
+								 
+								 Select @DocID  
+										,@CCID 										  
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber  
+										,case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end    
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,[LinkedAccDocDetailsID]
+										,[CommonNarration]    
+										,LineNarration    
+										, case when IsNegative=1 THEN @CreditAccountID ELSE @DebitAccountID END										
+									    , case when IsNegative=1 THEN @DebitAccountID ELSE @CreditAccountID END
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]   										
+										,@UserName    
+										,@Dt,@Dt,400,@Acc
+										,case when @clearonConvert=1 then 1 else 0 end ,case when @clearonConvert=1 then case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end else 0 end
+										 ,case when @Action!=0 and DocumentType=19 then CreditAccount 
+										 when @Action!=0 then DebitAccount
+										 else null END,@AP
+										 from ACC_DocDetails with(nolock) where  AccDocDetailsID =@Acc
+
+			set @AccDocDetails=@@IDENTITY
+			
+			if(@Action=1)
+				set @ConDoc=@NewVoucherNO
+			else if(@Action=0)
+				set @BounceDoc=@NewVoucherNO
+				
+			if(@dimWiseCurr>50000)
+			BEGIN
+				set @sql=''update ACC_DocDetails 
+				set AmountBC=t.AmountBC,ExhgRtBC=t.ExhgRtBC
+				from (select AmountBC,ExhgRtBC from ACC_DocDetails a WITH(NOLOCK)
+				where a.AccDocDetailsID=''+CONVERT(nvarchar,@Acc)+'' )as t
+				where AccDocDetailsID=''+CONVERT(nvarchar,@AccDocDetails)
+				exec(@sql)
+			END
+			
+			if exists(select [DocID] from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc)
+			BEGIN
+				if(@Action=0)
+						select @LinkedDB=CreditAccount,@LinkedCr=DebitAccount from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc
+				else if(@Action=1)
+				BEGIN
+						select @LinkedDB=DebitAccount,@LinkedCr=CreditAccount from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc						
+						if(@PrefValue=''True'')
+						BEGIN
+							select @tempdr=DebitAccount,@tempcr=CreditAccount from ACC_DocDetails WITH(NOLOCK) where AccDocDetailsID=@Acc
+							if(@temptype=19 and @LinkedCr=@tempcr)
+							begin
+								set @LinkedCr=@CreditAccountID
+							end
+							else if(@temptype=14 and @LinkedDB=@tempdr)
+							begin
+								set @LinkedDB=@DebitAccountID
+							end	
+						END	
+				END
+			
+			
+				if(@dimWiseCurr>50000)
+				BEGIN
+					 select @NewBillDate=DocDate from ACC_DocDetails with(nolock)
+						where AccDocDetailsID=@AccDocDetails
+						
+					set @sql=''INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]      
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]     
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AmountBC,ExhgRtBC,AP)
+								 Select ''+CONVERT(nvarchar,@DocID)+''
+										,''+CONVERT(nvarchar,@CCID)+''  
+										,''+CONVERT(nvarchar,@DocumentType)+''   
+										,[VersionNo]    
+										,''''''+CONVERT(nvarchar,@NewVoucherNO)+''''''
+										,''''''+CONVERT(nvarchar,@ABBR)+''''''    
+										,''''''+CONVERT(nvarchar,@DoCPrefix)+''''''    
+										,''''''+CONVERT(nvarchar,@DOCNumber)+''''''  
+										, ''+CONVERT(nvarchar,@NewBillDate)+''   
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,''+CONVERT(nvarchar,@AccDocDetails)+''
+										,[CommonNarration]    
+										,LineNarration    
+										,''+CONVERT(nvarchar,@LinkedDB)+'' 
+										,''+CONVERT(nvarchar,@LinkedCr)+''   
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]      
+										,''''''+@UserName+''''''    
+										,''+CONVERT(nvarchar,@Dt)+'',''+CONVERT(nvarchar,@Dt)+'',400,''+CONVERT(nvarchar,@Acc)+'',AmountBC,ExhgRtBC
+										,''''''+@AP+''''''
+										 from ACC_DocDetails with(nolock) where  LinkedAccDocDetailsID =''+CONVERT(nvarchar,@Acc)
+										
+					
+					exec(@sql)						
+				END
+				ELSE
+				BEGIN
+				INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								   
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   								    
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AP)
+								 Select @DocID  
+										,@CCID 										
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber  
+										,case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end    
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,@AccDocDetails
+										,[CommonNarration]    
+										,LineNarration    
+										,@LinkedDB    
+										,@LinkedCr    
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]
+										,@UserName    
+										,@Dt,@Dt,400,@Acc,@AP from ACC_DocDetails with(nolock) where  LinkedAccDocDetailsID =@Acc
+						END		
+										  
+				set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''a.AccDocDetailsID
+				FROM ACC_DocDetails a  WITH(NOLOCK) ,  [COM_DocCCData] b    WITH(NOLOCK) 
+				WHERE  LinkedAccDocDetailsID=@AccDocDetails and b.AccDocDetailsID=@Acc''		
+				
+				EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+			END
+
+			set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''@AccDocDetails
+			FROM [COM_DocCCData]  WITH(NOLOCK)
+			WHERE  AccDocDetailsID=@Acc''	
+			
+			EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+			
+			
+			set @sql='' INSERT INTO [COM_DocNumData](''+@NumCols+''[AccDocDetailsID]) select ''+@NumCols+''@AccDocDetails
+			FROM [COM_DocNumData]  WITH(NOLOCK)
+			WHERE  AccDocDetailsID=@Acc''		
+			EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+			
+			
+			if not (@Dupl is not null and @Dupl>0) and (@Action=0 and @IsReplace=0)
+			BEGIN
+				EXEC spCOM_SetNotifEvent 429,@CCID,@DocID,@CompanyGUID,@UserName,@UserID,@RoleID
+			END	
+			
+		END
+		else
+		BEGIN
+			delete from com_docid
+			where id=@DocID
+		END
+
+
+			if(@penalty>0 and @Action=0)
+			BEGIN
+				set @Columnname='''' 
+				select @Columnname=BouncePenaltyFld from ADM_DocumentTypes WITH(NOLOCK)  where CostCenterID=@CostCenterID
+				if(@Columnname is null or @Columnname ='''')
+					RAISERROR(''-394'',16,1)
+				
+				set @sql='' update [COM_DocNumData] set ''+@Columnname+''=''+CONVERT(nvarchar,@penalty)+''
+					,''+replace(@Columnname,''dc'',''dcCalc'')+''=''+CONVERT(nvarchar,@penalty)+''
+					 WHERE  AccDocDetailsID=''+convert(nvarchar,@AccDocDetails)		
+					exec(@sql)	
+					
+				set @LinkedDB=0
+				set @LinkedCr=0
+				
+				  SELECT @LinkedDB=DebitAccount,@LinkedCr=DD.CreditAccount				 
+				  FROM ADM_CostCenterDef C WITH(NOLOCK)   	  
+				  JOIN ADM_DocumentDef DD WITH(NOLOCK) ON DD.CostCenterColID=C.CostCenterColID     
+				  WHERE C.CostCenterID =@CCID and c.SysColumnName=@Columnname
+				
+				
+				if(@LinkedDB=0 and exists(	SELECT DD.DrRefID FROM ADM_CostCenterDef C WITH(NOLOCK)   	  
+				JOIN ADM_DocumentDef DD WITH(NOLOCK) ON DD.CostCenterColID=C.CostCenterColID     
+				WHERE C.CostCenterID =@CCID and c.SysColumnName=@Columnname and DD.DrRefColID is not null and DD.DrRefColID>0 and DD.DrRefID is not null and DD.DrRefID>0))
+				BEGIN
+					SELECT @TablCol=DRef.SysColumnName,@fid=DRef.CostCenterID,@table=Drf.TableName,@DocCol=DR.SysColumnName
+					FROM ADM_CostCenterDef C WITH(NOLOCK)   	  
+					JOIN ADM_DocumentDef DD WITH(NOLOCK) ON DD.CostCenterColID=C.CostCenterColID     
+					JOIN ADM_CostCenterDef DR WITH(NOLOCK) ON DR.CostCenterColID = DD.DrRefID
+					JOIN ADM_CostCenterDef DRef WITH(NOLOCK) ON DRef.CostCenterColID = DD.DrRefColID
+					join ADM_Features Drf WITH(NOLOCK) ON Drf.FeatureID = DRef.CostCenterID
+					WHERE C.CostCenterID =@CCID and c.SysColumnName=@Columnname
+					
+					if(@DocCol like ''dcccnid%'')
+						set @sql=''select @NID=''+@DocCol+'' from COM_DocCCData  WITH(NOLOCK) where AccDocDetailsID=''+convert(nvarchar,@AccDocDetails)
+					else
+						set @sql=''select @NID=''+@DocCol+'' from ACC_DocDetails  WITH(NOLOCK) where AccDocDetailsID=''+convert(nvarchar,@AccDocDetails)	
+						print @sql
+					EXEC sp_executesql @sql, N''@NID float OUTPUT'', @NID OUTPUT 
+					
+					if(@fid=2 and @TablCol like ''%alpha%'')
+						set @table=''ACC_AccountsExtended''
+					
+					set @LinkedDB=0
+					if(@fid=2)
+						set @sql=''select @LinkedDB=''+@TablCol+'' from ''+@table+''  WITH(NOLOCK) where AccountID=''+convert(nvarchar,@NID)	
+					else
+						set @sql=''select @LinkedDB=''+@TablCol+'' from ''+@table+''  WITH(NOLOCK) where NodeID=''+convert(nvarchar,@NID)	
+							print @sql
+					EXEC sp_executesql @sql, N''@LinkedDB float OUTPUT'', @LinkedDB OUTPUT 
+				
+					if(@LinkedDB is null or @LinkedDB=0)
+						 RAISERROR(''-546'',16,1)
+				END	
+				
+				if(@LinkedCr=0 and exists(	SELECT DD.CrRefID FROM ADM_CostCenterDef C WITH(NOLOCK)   	  
+				JOIN ADM_DocumentDef DD WITH(NOLOCK) ON DD.CostCenterColID=C.CostCenterColID     
+				WHERE C.CostCenterID =@CCID and c.SysColumnName=@Columnname and DD.CrRefColID is not null and DD.CrRefColID>0 and DD.CrRefID is not null and DD.CrRefID>0))
+				BEGIN
+					SELECT @TablCol=DRef.SysColumnName,@fid=DRef.CostCenterID,@table=Drf.TableName,@DocCol=DR.SysColumnName
+					FROM ADM_CostCenterDef C WITH(NOLOCK)   	  
+					JOIN ADM_DocumentDef DD WITH(NOLOCK) ON DD.CostCenterColID=C.CostCenterColID     
+					JOIN ADM_CostCenterDef DR WITH(NOLOCK) ON DR.CostCenterColID = DD.CrRefID
+					JOIN ADM_CostCenterDef DRef WITH(NOLOCK) ON DRef.CostCenterColID = DD.CrRefColID
+					join ADM_Features Drf WITH(NOLOCK) ON Drf.FeatureID = DRef.CostCenterID
+					WHERE C.CostCenterID =@CCID and c.SysColumnName=@Columnname
+					
+					if(@DocCol like ''dcccnid%'')
+						set @sql=''select @NID=''+@DocCol+'' from COM_DocCCData  WITH(NOLOCK) where AccDocDetailsID=''+convert(nvarchar,@AccDocDetails)
+					else
+						set @sql=''select @NID=''+@DocCol+'' from ACC_DocDetails  WITH(NOLOCK) where AccDocDetailsID=''+convert(nvarchar,@AccDocDetails)	
+						print @sql
+					EXEC sp_executesql @sql, N''@NID float OUTPUT'', @NID OUTPUT 
+					
+					if(@fid=2 and @TablCol like ''%alpha%'')
+						set @table=''ACC_AccountsExtended''
+					
+					set @LinkedCr=0
+					if(@fid=2)
+						set @sql=''select @LinkedCr=''+@TablCol+'' from ''+@table+''  WITH(NOLOCK) where AccountID=''+convert(nvarchar,@NID)	
+					else
+						set @sql=''select @LinkedCr=''+@TablCol+'' from ''+@table+''  WITH(NOLOCK) where NodeID=''+convert(nvarchar,@NID)	
+						print @sql
+					EXEC sp_executesql @sql, N''@LinkedCr float OUTPUT'', @LinkedCr OUTPUT 
+					
+					if(@LinkedCr is null or @LinkedCr=0)
+						 RAISERROR(''-546'',16,1)
+				END	
+				
+				INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								    
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    								
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   								   
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AP)
+								 Select @DocID  
+										,@CCID 										
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber  
+										,DocDate
+										,[DueDate]    
+										,[StatusID]    
+										,[BillNo]    
+										,BillDate    
+										,@AccDocDetails
+										,[CommonNarration]    
+										,LineNarration    
+										,case when @LinkedDB is not null and @LinkedDB>0 then @LinkedDB else DebitAccount end
+										,case when @LinkedCr is not null and @LinkedCr>0 then @LinkedCr else CreditAccount end    										
+										,@penalty    
+										,0    
+										,[DocSeqNo]    
+										,1    
+										,1 
+										,@penalty   										   
+										,@UserName    
+										,@Dt,@Dt,400,@Acc ,@AP
+										from ACC_DocDetails with(nolock) where  AccDocDetailsID =@AccDocDetails										
+										
+										set @HoldDimID=@@IDENTITY
+										
+	  				set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''@HoldDimID
+					FROM [COM_DocCCData]  WITH(NOLOCK)
+					WHERE  AccDocDetailsID=@AccDocDetails''
+					
+					EXEC sp_executesql @sql,N''@AccDocDetails INT,@HoldDimID INT'',@AccDocDetails,@HoldDimID
+		  
+					   				  
+					set @LinkedCr=0				  
+					if(@temptype=19)
+					begin						
+						select @LinkedCr=DebitAccount from ACC_DocDetails a WITH(NOLOCK) 
+						join ACC_Accounts b WITH(NOLOCK) on a.DebitAccount=b.AccountID
+						where b.IsBillwise=1 and a.AccDocDetailsID=@HoldDimID						
+					end
+					else if(@temptype=14)
+					begin
+						select @LinkedCr=CreditAccount from ACC_DocDetails a WITH(NOLOCK) 
+						join ACC_Accounts b WITH(NOLOCK) on a.CreditAccount=b.AccountID
+						where b.IsBillwise=1 and a.AccDocDetailsID=@HoldDimID
+						set @penalty=-@penalty
+					end	
+										  
+								  
+			if(@LinkedCr>0)
+			BEGIN							  
+					set @sql=''insert into com_billWise([DocNo]
+				   ,[DocSeqNo]
+				   ,[AccountID]
+				   ,[AdjAmount]
+				   ,[AdjCurrID]
+				   ,[AdjExchRT]
+				   ,[DocDate]
+				   ,[DocDueDate]
+				   ,[DocType]
+				   ,[IsNewReference]				  
+				   ,[Narration]
+				   ,[IsDocPDC]				  
+				   ,''+@CCCols+'' [AmountFC]
+				   ,[BillNo]
+				   ,[BillDate]
+				   ,[StatusID]
+				   ,[RefStatusID]
+				   ,[ConvertedDate])
+						SELECT a.VoucherNo
+							  ,a.DocSeqNo
+							  ,''+Convert(nvarchar(max),@LinkedCr)+''
+							  ,''+Convert(nvarchar(max),@penalty)+''
+							  ,1
+							  ,1
+							  ,a.DocDate
+							  ,a.DueDate
+							  ,a.DocumentType
+							  ,1
+							  ,''''''''
+							  ,0
+							  ,''+@CCCols+Convert(nvarchar(max),@penalty)+'',NULL,NULL,a.StatusID,null,null
+						  FROM  ACC_DocDetails a with(nolock)
+						  join COM_DocCCData d with(nolock) on a.AccDocDetailsID=d.AccDocDetailsID
+						   where  a.AccDocDetailsID =''+Convert(nvarchar(max),@HoldDimID)
+					
+					exec(@sql)	   
+										
+				END
+				
+				
+					if(@dimWiseCurr>50000)
+					BEGIN
+					
+						set @sql=''select @NID=dcCCNID''+convert(nvarchar,(@dimWiseCurr-50000))+'' from COM_DocCCData  WITH(NOLOCK) where AccDocDetailsID=''+convert(nvarchar,@HoldDimID)
+						
+						EXEC sp_executesql @sql, N''@NID float OUTPUT'', @NID OUTPUT   
+						
+						select @NewBillDate=DocDate from ACC_DocDetails WITH(NOLOCK) where AccDocDetailsID=@HoldDimID
+						
+						SELECT @ExchRate=ExchangeRate  FROM  COM_EXCHANGERATES WITH(NOLOCK) 
+						where CurrencyID = @baseCurr AND EXCHANGEDATE <= CONVERT(FLOAT,convert(datetime,@NewBillDate))
+						and DimNodeID=@NID ORDER BY EXCHANGEDATE DESC
+						
+						set @sql=''update A
+							set A.AmountBC=round(Amount/''+convert(nvarchar,@ExchRate)+'',''+@Decimals+''),A.ExhgRtBC=''+convert(nvarchar,@ExchRate)+''
+							FROM ACC_DocDetails A WITH(NOLOCK)
+							where A.AccDocDetailsID=''+convert(nvarchar,@HoldDimID)+''
+							
+							update B 
+							set B.AmountBC=round(AdjAmount/''+convert(nvarchar,@ExchRate)+'',''+@Decimals+''),B.ExhgRtBC=''+convert(nvarchar,@ExchRate)+''
+							FROM com_billWise B WITH(NOLOCK)
+							where B.DocNo=''''''+@NewVoucherNO+''''''''
+						
+						exec(@sql)
+						
+					END
+			
+			END
+			
+			set @sql='' INSERT INTO [COM_DocTextData](''+@TextCols+''[AccDocDetailsID]) select ''+@TextCols+convert(nvarchar,@AccDocDetails)+''
+			FROM [COM_DocTextData]  WITH(NOLOCK)
+			WHERE  AccDocDetailsID=''+convert(nvarchar,@Acc)		
+			exec(@sql)  
+				
+			if(@Action=1 and @PrefValue<>''True'')
+			begin
+				select @OldvouNO=voucherNo,@seqno=DocSeqNo,@oldstatus=StatusID from ACC_DocDetails with(nolock)
+			    where AccDocDetailsID=@Acc
+			    
+			    select @BillDate=DocDate from ACC_DocDetails with(nolock)
+			    where AccDocDetailsID=@AccDocDetails
+			    
+			
+				update B
+				set B.docno=@NewVoucherNO,B.DocDate=@BillDate,B.DocType=@DocumentType,B.StatusID=@status
+				FROM com_billWise B WITH(NOLOCK)
+				where B.docno=@OldvouNO and B.DocSeqNo=@seqno
+				
+				update B
+				set B.Refdocno=@NewVoucherNO,B.RefDocDate=@BillDate,B.RefStatusID=@status
+				FROM com_billWise B WITH(NOLOCK)
+				where B.Refdocno=@OldvouNO and B.RefDocSeqNo=@seqno
+			end
+			else if(@Action=0)
+			begin
+			
+				select @OldvouNO=voucherNo,@seqno=DocSeqNo,@oldstatus=StatusID from ACC_DocDetails with(nolock)
+			    where AccDocDetailsID=@Acc
+			 
+				update B
+				set B.Refdocno=NULL,B.RefStatusID=null,B.RefDocSeqNo=NUll,B.RefDocDate=NULL,B.RefDocDueDate=NULL,B.IsNewReference=1
+				FROM com_billWise B WITH(NOLOCK)
+				where B.Refdocno=@OldvouNO and B.RefDocSeqNo=@seqno
+				
+			end
+		
+		--created by ,createddate
+		set @Columnname='''' 
+		select @Columnname=syscolumnname from [ADM_COSTCENTERDEF] WITH(NOLOCK)
+		where costcenterid=@CCID and 
+		LocalReference is not null and LinkData is not null 
+		 and LocalReference=79 and LinkData=24060
+		 if(@Columnname is not null and @Columnname like ''dcAlpha%'')
+		 begin
+			 set @sql=''update COM_DocTextData
+			 set ''+@Columnname+''=''''''+@UserName+'''''' 
+			 where AccDocDetailsID =''+convert(nvarchar,@AccDocDetails)
+			 exec (@sql)
+		 end  
+		
+		set @Columnname='''' 
+		select @Columnname=syscolumnname from [ADM_COSTCENTERDEF] WITH(NOLOCK)
+		where costcenterid=@CCID and 
+		LocalReference is not null and LinkData is not null 
+		 and LocalReference=79 and LinkData=24061
+		 if(@Columnname is not null and @Columnname like ''dcAlpha%'')
+		 begin
+			 set @sql=''update COM_DocTextData
+			 set ''+@Columnname+''=''''''+CONVERT(nvarchar,convert(datetime,@dt),106)+'''''' 
+			 where AccDocDetailsID =''+convert(nvarchar,@AccDocDetails)
+			 exec (@sql)
+		 end  
+		 
+		 
+		 if(@Action=0 and @oldPDCStatus<>369)
+		 BEGIN
+			set @tempbid=0
+		 	select @tempcr=CreditAccount,@tempdr=DebitAccount,@temptype=DocumentType,@tempbid=BankAccountID from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+		 	
+		 END
+ 
+		 if((@Action=0 and @oldPDCStatus<>369) and not (@PrefValue=''True'' and (@tempbid is null or @tempbid=0)))
+		 begin
+		 
+			if(@temptype=16)
+			BEGIN
+				set @CCID=0
+				select @CCID=isnull(value,0) from @preftble 
+				where  Name=''OnOpbConvert'' and ISNUMERIC(value)=1 and CONVERT(INT,value)>40000
+				set @Series=0
+			END	
+			else			
+				select @CCID=ConvertAs,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+			select @TypeID=DocumentTypeID,@DocumentType=DocumentType,@ABBR=DocumentAbbr from ADM_DOCUMENTTYPES with(nolock) where CostCenterId=@CCID						
+			if(@Dupl is not null and @Dupl>0)
+			BEGIN
+				SELECT @DocID=DocID,@DoCPrefix=DocPrefix ,@DOCNumber=DocNumber,@NewVoucherNO=[VoucherNo]
+				FROM ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeID=@Dupl and [CostCenterID]=@CCID
+			END
+			ELSE
+			BEGIN
+							
+ 				if(@DoCPrefix is null)
+				begin 
+					set	@DoCPrefix=''''
+				end
+				
+				
+				if(@Series=2)
+				begin
+					select @DOCNumber=DocNumber,@DoCPrefix=DocPrefix,@docseq=DocseqNo from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+					
+					if exists(SELECT value FROM @preftble 
+					WHERE ccid=@CostCenterID and name=''Defaultprefix'' and value=''true'')
+					BEGIN
+						if not exists(select CCID from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID and IsDefault=1)
+						and (select count(SeriesNo) from  (select SeriesNo from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID
+						group by SeriesNo) as t)>1
+						BEGIN
+							RAISERROR(''-564'',16,1)
+						END
+
+						set @DoCPrefix=''''
+						EXEC [sp_GetDocPrefix] '''',@dttemp,@CCID,@DoCPrefix output,@Acc
+						
+					END
+					
+					if(@DoCPrefix='''')
+					begin
+						set @DoCPrefix=convert(nvarchar(50), @DOCNumber)+''/''
+					end
+					else
+					begin
+						set @DoCPrefix=@DoCPrefix+convert(nvarchar(50), @DOCNumber)+''/''
+					end	
+					
+					set @DOCNumber=@docseq
+					
+					set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+
+					if exists(select docid from ACC_DocDetails with(nolock) where DocNumber=convert(nvarchar(50),@DOCNumber) and DocPrefix=@DoCPrefix and [CostCenterID]=@CCID)
+					begin
+						RAISERROR(''-373'',16,1)
+					end
+				end
+				else if(@Series=0)
+				begin
+					
+					select @DoCPrefix=DocPrefix,@dttemp =case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end 
+					from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc          
+
+					if exists(SELECT value FROM @preftble 
+					WHERE ccid=@CostCenterID and name=''Defaultprefix'' and value=''true'')
+					BEGIN
+						if not exists(select CCID from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID and IsDefault=1)
+						and (select count(SeriesNo) from  (select SeriesNo from COM_DocPrefix WITH(NOLOCK)
+						where DocumentTypeID=@TypeID
+						group by SeriesNo) as t)>1
+						BEGIN
+							RAISERROR(''-564'',16,1)
+						END
+
+						set @DoCPrefix=''''
+						EXEC [sp_GetDocPrefix] '''',@dttemp,@CCID,@DoCPrefix output,@Acc
+					END
+								
+				   if  NOT EXISTS(SELECT CurrentCodeNumber FROM COM_CostCenterCodeDef with(nolock) WHERE CostCenterID=@CCID AND CodePrefix=@DocPrefix)    
+				   begin 
+					  set @DOCNumber=1
+						 select @DOCNumber=isnull(prefvalue,1) from com_documentpreferences WITH(NOLOCK)
+						 WHERE CostCenteriD=@CCID and prefname=''StartNoForNewPrefix''
+						 and prefvalue is not null and prefvalue<>'''' and prefvalue<>''0''
+						 
+						 select  @LocationID=dcCCNID2,@DivisionID=dcCCNID1 from COM_DocCCData with(nolock) where AccDocDetailsID=@Acc
+						 INSERT INTO COM_CostCenterCodeDef(CostCenteriD,FeatureiD,CodePrefix,CodeNumberRoot,CodeNumberInc,CurrentCodeNumber,CodeNumberLength,GUID,CreatedBy,CreatedDate,Location,Division)    
+						 VALUES(@CCID,@CCID,@DocPrefix,@DOCNumber,1,@DOCNumber,len(@DOCNumber),Newid(),@UserName,convert(float,getdate()),@LocationID,@DivisionID)    
+					end   
+					else
+					begin		 
+						select  @DOCNumber=CurrentCodeNumber+1,@fid=CodeNumberLength from Com_CostCenterCodeDef with(nolock) 
+						where CodePrefix=@DoCPrefix  and CostCenterID=@CCID
+						
+						while(len(@DOCNumber)<@fid)    
+						begin    
+							SET @DocNumber=''0''+@DOCNumber
+						end  
+						
+						UPDATE T  SET T.CurrentCodeNumber=CurrentCodeNumber+1 
+						from Com_CostCenterCodeDef T with(nolock)
+						where T.CodePrefix=@DoCPrefix  and T.CostCenterID=@CCID
+					end
+					if(@DoCPrefix='''')
+					begin
+						set @NewVoucherNO=@ABBR+''-''+convert(nvarchar(50), @DOCNumber)
+					end
+					else
+					begin
+						set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+					end
+					
+				end
+				else
+				begin
+					 
+					select @DOCNumber=DocNumber,@DoCPrefix=DocPrefix from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+				 
+					if(@DoCPrefix='''')
+					begin
+						set @NewVoucherNO=@ABBR+''-''+convert(nvarchar(50), @DOCNumber)
+					end
+					else
+					begin
+						set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+					end		
+					
+					if exists(select docid from ACC_DocDetails with(nolock) where DocNumber=convert(nvarchar(50), @DOCNumber) and DocPrefix=@DoCPrefix and [CostCenterID]=@CCID)
+					begin
+						RAISERROR(''-373'',16,1)
+					end
+				end
+				
+				--To Get Auto generate DocID
+				INSERT INTO COM_DocID(DocNo,[CompanyGUID],[GUID],SysInfo)
+				VALUES(@NewVoucherNO,@CompanyGUID,Newid(),@sysinfo)
+				SET @DocID=@@IDENTITY
+				
+			   if  NOT EXISTS(SELECT CurrentCodeNumber FROM COM_CostCenterCodeDef with(nolock) WHERE CostCenterID=@CCID AND CodePrefix=@DocPrefix)    
+			   begin 
+				 select  @LocationID=dcCCNID2,@DivisionID=dcCCNID1 from COM_DocCCData with(nolock) where AccDocDetailsID=@Acc
+				 INSERT INTO COM_CostCenterCodeDef(CostCenteriD,FeatureiD,CodePrefix,CodeNumberRoot,CodeNumberInc,CurrentCodeNumber,CodeNumberLength,GUID,CreatedBy,CreatedDate,Location,Division)    
+				 VALUES(@CCID,@CCID,@DocPrefix,1,1,1,1,Newid(),@UserName,convert(float,getdate()),@LocationID,@DivisionID)    				 
+			   end 
+			 END
+			 	
+			 	if(@temptype=16)
+				BEGIN
+					select @tempdr=DebitAccount,@tempbid=BankAccountID 
+					from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+
+					set  @DebitAccountID=@tempdr
+					set  @CreditAccountID =@tempbid
+				END
+				
+			 	if(@PrefValue=''True'')
+			 	begin
+			 		select @tempcr=case when IsNegative=1 THEN DebitAccount else CreditAccount end,@tempdr=case when IsNegative=1 THEN CreditAccount else DebitAccount end,@temptype=DocumentType,@tempbid=BankAccountID from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+					if(@temptype=19)
+						set @DebitAccountID=@tempdr
+					else if(@temptype=14)
+						set @CreditAccountID=@tempcr				
+			 	end
+ 			 	
+			 	if(@IsDiscounted=1 and @temptype=19)
+				begin			
+					select @CreditAccountID=pdcDiscountAccount from ACC_Accounts WITH(NOLOCK)
+					where accountid=@CreditAccountID 			
+				end
+				 
+	 			if(@CCID=0)
+				BEGIN
+					RAISERROR(''-395'',16,1)
+				END
+				
+				select @tempDocid=DocID,@tempccid=Costcenterid from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+				if not exists(select * from COM_Files WITH(NOLOCK) where  FeatureID=@CCID  and FeaturePK=@DocID)			
+				BEGIN
+					insert into COM_Files(FilePath,ActualFileName,RelativeFileName,FileExtension,IsProductImage,FeatureID,FeaturePK,CompanyGUID
+					,GUID,CreatedBy,CreatedDate,ModifiedBy,ModifiedDate,FileDescription,CostCenterID,AllowInPrint,IsDefaultImage
+					,RowSeqNo,ColName,LocationID,DivisionID,ValidTill,RefNo,HasThumb,RefNum,Remarks,DocNo,Type,IssueDate,status,IsSign,FolderPath)
+					select FilePath,ActualFileName,RelativeFileName,FileExtension,IsProductImage,@CCID,@DocID,CompanyGUID
+					,GUID,CreatedBy,CreatedDate,ModifiedBy,ModifiedDate,FileDescription,@CCID,AllowInPrint,IsDefaultImage
+					,RowSeqNo,ColName,LocationID,DivisionID,ValidTill,RefNo,HasThumb,RefNum,Remarks,DocNo,Type,IssueDate,status,IsSign,FolderPath
+					from COM_Files WITH(NOLOCK)
+					where FeatureID=@tempccid  and FeaturePK=@tempDocid
+				END	 
+
+ 							     INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   
+								  
+								 ,[CreatedBy]    
+								 ,[CreatedDate],RefCCID,RefNodeID,BRS_Status,ClearanceDate,BankAccountID)
+								 
+								 Select @DocID  
+										,@CCID 										
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber  
+										,case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+										 when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end    
+    
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,[LinkedAccDocDetailsID]
+										,[CommonNarration]    
+										,LineNarration 
+									    , case when IsNegative=1 THEN @DebitAccountID ELSE @CreditAccountID END
+										, case when IsNegative=1 THEN @CreditAccountID ELSE @DebitAccountID END
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC] 
+										,@UserName    
+										,@Dt,400,@Acc
+										,case when @clearonConvert=1 then 1 else 0 end ,
+										case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+										 when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end  
+										 ,case when DocumentType=19 then CreditAccount else DebitAccount END
+										 from ACC_DocDetails with(nolock) where  AccDocDetailsID =@Acc
+	
+
+				set @AccDocDetails=@@IDENTITY
+				
+				set @ConDoc=@NewVoucherNO
+				
+			if(@dimWiseCurr>50000)
+			BEGIN
+				set @sql=''update ACC_DocDetails 
+				set AmountBC=t.AmountBC,ExhgRtBC=t.ExhgRtBC
+				from (select AmountBC,ExhgRtBC from ACC_DocDetails a WITH(NOLOCK)
+				where a.AccDocDetailsID=''+CONVERT(nvarchar,@Acc)+'' )as t
+				where AccDocDetailsID=''+CONVERT(nvarchar,@AccDocDetails)
+				exec(@sql)
+			END
+			
+			if exists(select [DocID] from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc)
+			BEGIN
+				select @LinkedDB=DebitAccount,@LinkedCr=CreditAccount from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc						
+				if(@PrefValue=''True'')
+				BEGIN
+					select @tempdr=DebitAccount,@tempcr=CreditAccount from ACC_DocDetails WITH(NOLOCK) where AccDocDetailsID=@Acc
+					if(@temptype=19 and @LinkedCr=@tempcr)
+						set @LinkedCr=@CreditAccountID
+					else if(@temptype=14 and @LinkedDB=@tempdr)
+						set @LinkedDB=@DebitAccountID
+				END	
+				
+				if(@dimWiseCurr>50000)
+				BEGIN
+					select @NewBillDate=DocDate from ACC_DocDetails with(nolock)
+					where AccDocDetailsID=@AccDocDetails
+						
+					set @sql=''INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]       
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]    
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AmountBC,ExhgRtBC,AP)
+								 Select ''+CONVERT(nvarchar,@DocID)+''
+										,''+CONVERT(nvarchar,@CCID)+''    
+										,''+CONVERT(nvarchar,@DocumentType)+''   
+										,[VersionNo]    
+										,''''''+CONVERT(nvarchar,@NewVoucherNO)+''''''
+										,''''''+CONVERT(nvarchar,@ABBR)+''''''    
+										,''''''+CONVERT(nvarchar,@DoCPrefix)+''''''    
+										,''''''+CONVERT(nvarchar,@DOCNumber)+''''''  
+										, ''+CONVERT(nvarchar,@NewBillDate)+''   
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,''+CONVERT(nvarchar,@AccDocDetails)+''
+										,[CommonNarration]    
+										,LineNarration    
+										,''+CONVERT(nvarchar,@LinkedDB)+'' 
+										,''+CONVERT(nvarchar,@LinkedCr)+''   
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]     
+										,''''''+@UserName+''''''
+										,''+CONVERT(nvarchar,@Dt)+'',''+CONVERT(nvarchar,@Dt)+'',400,''+CONVERT(nvarchar,@Acc)+'',AmountBC,ExhgRtBC
+										,''''''+@AP+''''''
+										 from ACC_DocDetails with(nolock) where  LinkedAccDocDetailsID =''+CONVERT(nvarchar,@Acc)
+					
+					exec(@sql)						
+				END
+				ELSE
+				BEGIN
+					INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								 
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   								  
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AP)
+								 Select @DocID  
+										,@CCID 										 
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber  
+										,case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end    
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,@AccDocDetails
+										,[CommonNarration]    
+										,LineNarration    
+										,@LinkedDB    
+										,@LinkedCr    
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]
+										,@UserName    
+										,@Dt,@Dt,400,@Acc,@AP from ACC_DocDetails with(nolock) where  LinkedAccDocDetailsID =@Acc										
+					END					
+	  									   
+					set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''a.AccDocDetailsID
+					FROM ACC_DocDetails a WITH(NOLOCK) , [COM_DocCCData] b WITH(NOLOCK) 
+					WHERE LinkedAccDocDetailsID=@AccDocDetails and b.AccDocDetailsID=@Acc''		
+					EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+				END		
+				
+				set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''@AccDocDetails
+				FROM [COM_DocCCData]  WITH(NOLOCK)
+				WHERE AccDocDetailsID=@Acc''		
+				EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+           
+				set @sql='' INSERT INTO [COM_DocNumData](''+@NumCols+''[AccDocDetailsID])select  ''+@NumCols+''@AccDocDetails
+				FROM [COM_DocNumData]  WITH(NOLOCK)
+				WHERE AccDocDetailsID=@Acc''	
+				EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+           
+				
+				set @sql='' INSERT INTO [COM_DocTextData](''+@TextCols+''[AccDocDetailsID]) select ''+@TextCols+''@AccDocDetails
+				FROM [COM_DocTextData]  WITH(NOLOCK)
+				WHERE  AccDocDetailsID=@Acc''	
+				EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+           
+		 
+				set @Columnname='''' 
+				select @Columnname=syscolumnname from [ADM_COSTCENTERDEF] WITH(NOLOCK)
+				where costcenterid=@CCID and LocalReference is not null and LinkData is not null 
+				and LocalReference=79 and LinkData=24060
+				if(@Columnname is not null and @Columnname like ''dcAlpha%'')
+				begin
+					set @sql=''update COM_DocTextData
+					set ''+@Columnname+''=''''''+@UserName+'''''' 
+					where AccDocDetailsID =''+convert(nvarchar,@AccDocDetails)
+					exec (@sql)
+				end  
+				
+				set @Columnname='''' 
+				select @Columnname=syscolumnname from [ADM_COSTCENTERDEF] WITH(NOLOCK)
+				where costcenterid=@CCID and LocalReference is not null and LinkData is not null 
+				and LocalReference=79 and LinkData=24061
+				if(@Columnname is not null and @Columnname like ''dcAlpha%'')
+				begin
+					set @sql=''update COM_DocTextData
+					set ''+@Columnname+''=''''''+CONVERT(nvarchar,convert(datetime,@dt),106)+'''''' 
+					where AccDocDetailsID =''+convert(nvarchar,@AccDocDetails)
+					exec (@sql)
+				end  
+				
+			end
+		 
+			if(@PrefValue=''True'' and @temptype<>16 and (@Action=1 or (@Action=0 and @oldPDCStatus<>369)))
+			begin
+						
+				select @OldvouNO=voucherNo,@seqno=DocSeqNo,@oldstatus=StatusID from ACC_DocDetails with(nolock)
+			    where AccDocDetailsID=@Acc
+			
+				update B
+				set B.DocType=@DocumentType
+				FROM com_billWise B WITH(NOLOCK)
+				where B.docno=@OldvouNO and B.DocSeqNo=@seqno
+				
+			 	select @CCID=IntermediateConvertion,@series=isnull(IntermedSeries,1) from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+				select @TypeID=DocumentTypeID,@DocumentType=DocumentType,@ABBR=DocumentAbbr from ADM_DOCUMENTTYPES with(nolock) where CostCenterId=@CCID						
+			
+				if(@Dupl is not null and @Dupl>0)
+				BEGIN
+					SELECT @DocID=DocID,@DoCPrefix=DocPrefix ,@DOCNumber=DocNumber,@NewVoucherNO=[VoucherNo]
+					FROM ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeID=@Dupl and [CostCenterID]=@CCID
+				END
+				ELSE
+				BEGIN
+					--SELECT @DocID=ISNULL(MAX(DocID),0)+1 FROM ACC_DocDetails with(nolock)  			 
+					
+					if(@Series=2)
+					begin
+						select @DOCNumber=DocNumber,@DoCPrefix=DocPrefix,@docseq=DocseqNo from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+						
+						if exists(SELECT value FROM @preftble 
+						WHERE ccid=@CostCenterID and name=''Defaultprefix'' and value=''true'')
+						BEGIN
+							if not exists(select CCID from COM_DocPrefix WITH(NOLOCK)
+							where DocumentTypeID=@TypeID and IsDefault=1)
+							and (select count(SeriesNo) from  (select SeriesNo from COM_DocPrefix WITH(NOLOCK)
+							where DocumentTypeID=@TypeID
+							group by SeriesNo) as t)>1
+							BEGIN
+								RAISERROR(''-564'',16,1)
+							END
+
+							set @DoCPrefix=''''
+							EXEC [sp_GetDocPrefix] '''',@dttemp,@CCID,@DoCPrefix output,@Acc
+							
+						END
+						
+						if(@DoCPrefix='''')
+							set @DoCPrefix=convert(nvarchar(50), @DOCNumber)+''/''
+						else
+							set @DoCPrefix=@DoCPrefix+convert(nvarchar(50), @DOCNumber)+''/''
+							
+						set @DOCNumber=@docseq
+						
+						set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+
+						if exists(select docid from ACC_DocDetails with(nolock) where DocNumber=convert(nvarchar(50),@DOCNumber) and DocPrefix=@DoCPrefix and [CostCenterID]=@CCID)
+						begin
+							RAISERROR(''-373'',16,1)
+						end
+					end
+					else if(@series=0)
+					BEGIN
+						select @DoCPrefix=DocPrefix,@dttemp =case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+												when @PostedDate is not null then convert(float,@PostedDate)
+											 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+											 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+											 else DocDate end 
+						from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc          
+
+						if exists(SELECT value FROM @preftble 
+						WHERE ccid=@CostCenterID and name=''Defaultprefix'' and value=''true'')
+						BEGIN
+							if not exists(select CCID from COM_DocPrefix WITH(NOLOCK)
+							where DocumentTypeID=@TypeID and IsDefault=1)
+							and (select count(SeriesNo) from  (select SeriesNo from COM_DocPrefix WITH(NOLOCK)
+							where DocumentTypeID=@TypeID
+							group by SeriesNo) as t)>1
+							BEGIN
+								RAISERROR(''-564'',16,1)
+							END
+
+							set @DoCPrefix=''''
+							EXEC [sp_GetDocPrefix] '''',@dttemp,@CCID,@DoCPrefix output,@Acc
+						END
+						
+						 if  NOT EXISTS(SELECT CurrentCodeNumber FROM COM_CostCenterCodeDef with(nolock) WHERE CostCenterID=@CCID AND CodePrefix=@DocPrefix)    
+						 begin 
+							 set @DOCNumber=1
+							 select @DOCNumber=isnull(prefvalue,1) from com_documentpreferences WITH(NOLOCK)
+							 WHERE CostCenteriD=@CCID and prefname=''StartNoForNewPrefix''
+							 and prefvalue is not null and prefvalue<>'''' and prefvalue<>''0''
+							 
+							 select  @LocationID=dcCCNID2,@DivisionID=dcCCNID1 from COM_DocCCData with(nolock) where AccDocDetailsID=@Acc
+							 INSERT INTO COM_CostCenterCodeDef(CostCenteriD,FeatureiD,CodePrefix,CodeNumberRoot,CodeNumberInc,CurrentCodeNumber,CodeNumberLength,GUID,CreatedBy,CreatedDate,Location,Division)    
+							 VALUES(@CCID,@CCID,@DocPrefix,@DOCNumber,1,@DOCNumber,len(@DOCNumber),Newid(),@UserName,convert(float,getdate()),@LocationID,@DivisionID)    
+						end   
+						else
+						begin		 
+							select  @DOCNumber=CurrentCodeNumber+1,@fid=CodeNumberLength from Com_CostCenterCodeDef with(nolock) 
+							where CodePrefix=@DoCPrefix  and CostCenterID=@CCID
+							
+							while(len(@DOCNumber)<@fid)    
+							begin    
+								SET @DocNumber=''0''+@DOCNumber
+							end  
+							 UPDATE T SET T.CurrentCodeNumber=CurrentCodeNumber+1 
+							 FROM Com_CostCenterCodeDef T WITH(NOLOCK)
+							where T.CodePrefix=@DoCPrefix  and T.CostCenterID=@CCID
+						end
+					END
+					ELSE
+						select @DOCNumber=DocNumber,@DoCPrefix=DocPrefix from ACC_DocDetails  with(nolock) where AccDocDetailsID=@Acc
+				 
+					if(@DoCPrefix='''')
+					begin
+						set @NewVoucherNO=@ABBR+''-''+convert(nvarchar(50), @DOCNumber)
+					end
+					else
+					begin
+						set @NewVoucherNO=@ABBR+''-''+@DoCPrefix+convert(nvarchar(50), @DOCNumber)
+					end
+					
+					--To Get Auto generate DocID
+					INSERT INTO COM_DocID(DocNo,[CompanyGUID],[GUID],SysInfo)
+					VALUES(@NewVoucherNO,@CompanyGUID,Newid(),@sysinfo)
+					SET @DocID=@@IDENTITY
+						
+					if exists(select docid from ACC_DocDetails with(nolock) where DocNumber=+convert(nvarchar(50), @DOCNumber) and DocPrefix=@DoCPrefix and [CostCenterID]=@CCID)
+					begin
+						RAISERROR(''-373'',16,1)
+					end
+				END
+				
+				
+				 
+				 			if(@CCID=0)
+							BEGIN
+								RAISERROR(''-396'',16,1)
+							END
+				
+						select @tempDocid=DocID,@tempccid=Costcenterid from ACC_DocDetails with(nolock)  where AccDocDetailsID=@Acc
+						if not exists(select * from COM_Files WITH(NOLOCK) where  FeatureID=@CCID  and FeaturePK=@DocID)			
+						BEGIN
+							insert into COM_Files(FilePath,ActualFileName,RelativeFileName,FileExtension,IsProductImage,FeatureID,FeaturePK,CompanyGUID
+							,GUID,CreatedBy,CreatedDate,ModifiedBy,ModifiedDate,FileDescription,CostCenterID,AllowInPrint,IsDefaultImage
+							,RowSeqNo,ColName,LocationID,DivisionID,ValidTill,RefNo,HasThumb,RefNum,Remarks,DocNo,Type,IssueDate,status,IsSign,FolderPath)
+							select FilePath,ActualFileName,RelativeFileName,FileExtension,IsProductImage,@CCID,@DocID,CompanyGUID
+							,GUID,CreatedBy,CreatedDate,ModifiedBy,ModifiedDate,FileDescription,@CCID,AllowInPrint,IsDefaultImage
+							,RowSeqNo,ColName,LocationID,DivisionID,ValidTill,RefNo,HasThumb,RefNum,Remarks,DocNo,Type,IssueDate,status,IsSign,FolderPath
+							from COM_Files WITH(NOLOCK)
+							where FeatureID=@tempccid  and FeaturePK=@tempDocid
+						END	 
+
+							INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								 
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   
+								 ,[CreatedBy]    
+								 ,[CreatedDate],RefCCID,RefNodeID,ConvertedDate,BankAccountID,AP)
+								 
+								 Select @DocID  
+										,@CCID 										 
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber 
+										,case when @InterOnCDate is null or @InterOnCDate ='''' or @InterOnCDate<>''true'' THEN DocDate
+										 when @PostonConversionDate=1 then floor(convert(float,getdate()))
+										 when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end 
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,[LinkedAccDocDetailsID]
+										,[CommonNarration]    
+										,LineNarration    
+										,[DebitAccount]    
+										,[CreditAccount]    
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]   										 
+										,@UserName    
+										,@Dt,400,@Acc
+										,case
+										 when @PostonConversionDate=1 then floor(convert(float,getdate()))
+										 when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end,BankAccountID,@AP  from ACC_DocDetails with(nolock) where  AccDocDetailsID =@Acc
+	
+
+							set @AccDocDetails=@@IDENTITY
+							set @InterDOc=@NewVoucherNO
+			if(@dimWiseCurr>50000)
+			BEGIN
+				set @sql=''update ACC_DocDetails 
+				set AmountBC=t.AmountBC,ExhgRtBC=t.ExhgRtBC
+				from (select AmountBC,ExhgRtBC from ACC_DocDetails a WITH(NOLOCK)
+				where a.AccDocDetailsID=''+CONVERT(nvarchar,@Acc)+'' )as t
+				where AccDocDetailsID=''+CONVERT(nvarchar,@AccDocDetails)
+				exec(@sql)
+			END
+							
+			if exists(select [DocID] from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc)
+			BEGIN
+				select @LinkedDB=DebitAccount,@LinkedCr=CreditAccount from ACC_DocDetails WITH(NOLOCK) where LinkedAccDocDetailsID=@Acc						
+				
+				select @tempdr=DebitAccount,@tempcr=CreditAccount,@tempbid=BankAccountID from ACC_DocDetails WITH(NOLOCK) where AccDocDetailsID=@Acc
+				
+				if(@temptype=19 and @LinkedDB=@tempbid)
+					set @LinkedDB=@DebitAccountID
+				else if(@temptype=14 and @LinkedCr=@tempbid)
+					 set @LinkedCr=@CreditAccountID
+					
+				if(@dimWiseCurr>50000)
+				BEGIN
+					 select @NewBillDate=DocDate from ACC_DocDetails with(nolock)
+						where AccDocDetailsID=@AccDocDetails
+						
+					set @sql=''INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]       
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]  
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AmountBC,ExhgRtBC,AP)
+								 Select ''+CONVERT(nvarchar,@DocID)+''
+										,''+CONVERT(nvarchar,@CCID)+''    
+										,''+CONVERT(nvarchar,@DocumentType)+''   
+										,[VersionNo]    
+										,''''''+CONVERT(nvarchar,@NewVoucherNO)+''''''
+										,''''''+CONVERT(nvarchar,@ABBR)+''''''    
+										,''''''+CONVERT(nvarchar,@DoCPrefix)+''''''    
+										,''''''+CONVERT(nvarchar,@DOCNumber)+''''''  
+										, ''+CONVERT(nvarchar,@NewBillDate)+''   
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,''+CONVERT(nvarchar,@AccDocDetails)+''
+										,[CommonNarration]    
+										,LineNarration    
+										,''+CONVERT(nvarchar,@LinkedDB)+'' 
+										,''+CONVERT(nvarchar,@LinkedCr)+''   
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]  
+										,''''''+@UserName+''''''    
+										,''+CONVERT(nvarchar,@Dt)+'',''+CONVERT(nvarchar,@Dt)+'',400,''+CONVERT(nvarchar,@Acc)+'',AmountBC,ExhgRtBC
+										,''''''+@AP+''''''  
+										 from ACC_DocDetails with(nolock) where  LinkedAccDocDetailsID =''+CONVERT(nvarchar,@Acc)
+					exec(@sql)						
+				END
+				ELSE
+				BEGIN
+				
+					INSERT INTO ACC_DocDetails    
+								 ([DocID]    
+								 ,[CostCenterID]    								    
+								 ,[DocumentType]    
+								 ,[VersionNo]    
+								 ,[VoucherNo]    
+								 ,[DocAbbr]    
+								 ,[DocPrefix]    
+								 ,[DocNumber]    
+								 ,[DocDate]    
+								 ,[DueDate]    
+								 ,[StatusID]    
+								 ,[ChequeBankName]    
+								 ,[ChequeNumber]    
+								 ,[ChequeDate]    
+								 ,[ChequeMaturityDate]    
+								 ,[BillNo]    
+							     ,BillDate    
+								 ,[LinkedAccDocDetailsID]    
+								 ,[CommonNarration]    
+							     ,LineNarration    
+								 ,[DebitAccount]    
+								 ,[CreditAccount]    
+								 ,[Amount]    
+						    	 ,IsNegative    
+								 ,[DocSeqNo]    
+								 ,[CurrencyID]    
+								 ,[ExchangeRate] 
+								 ,[AmountFC]   								
+								 ,[CreatedBy]    
+								 ,[CreatedDate],[ModifiedDate],RefCCID,RefNodeID,AP)
+								 Select @DocID  
+										,@CCID 										 
+										,@DocumentType   
+										,[VersionNo]    
+										,@NewVoucherNO
+										,@ABBR    
+										,@DoCPrefix    
+										,@DOCNumber  
+										,case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+											when @PostedDate is not null then convert(float,@PostedDate)
+										 when [ChequeMaturityDate] is not null and [ChequeMaturityDate]>0 then [ChequeMaturityDate]
+										 when [ChequeDate] is not null and [ChequeDate]>0 then [ChequeDate]
+										 else DocDate end    
+										,[DueDate]    
+										,[StatusID]    
+										,[ChequeBankName]    
+										,[ChequeNumber]    
+										,[ChequeDate]    
+										,[ChequeMaturityDate]   
+										,[BillNo]    
+										,BillDate    
+										,@AccDocDetails
+										,[CommonNarration]    
+										,LineNarration    
+										,@LinkedDB    
+										,@LinkedCr    
+										,[Amount]    
+										,IsNegative    
+										,[DocSeqNo]    
+										,[CurrencyID]    
+										,[ExchangeRate] 
+										,[AmountFC]   										  
+										,@UserName    
+										,@Dt,@Dt,400,@Acc,@AP from ACC_DocDetails with(nolock) where  LinkedAccDocDetailsID =@Acc										
+						END				
+	  				
+	  					set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''a.AccDocDetailsID
+						FROM ACC_DocDetails a WITH(NOLOCK) , [COM_DocCCData] b WITH(NOLOCK) 
+						WHERE LinkedAccDocDetailsID=@AccDocDetails and b.AccDocDetailsID=@Acc''		
+						EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc
+					END	
+
+					set @sql='' INSERT INTO [COM_DocCCData](''+@CCCols+''[AccDocDetailsID]) select ''+@CCCols+''@AccDocDetails
+					FROM [COM_DocCCData]  WITH(NOLOCK)
+					WHERE AccDocDetailsID=@Acc''		
+					EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc 
+					
+					set @sql='' INSERT INTO [COM_DocNumData](''+@NumCols+''[AccDocDetailsID])select  ''+@NumCols+convert(nvarchar,@AccDocDetails)+''
+					FROM [COM_DocNumData]  WITH(NOLOCK)
+					WHERE  AccDocDetailsID=''+convert(nvarchar,@Acc)		
+					EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc 
+					
+
+					set @sql='' INSERT INTO [COM_DocTextData](''+@TextCols+''[AccDocDetailsID]) select ''+@TextCols+''@AccDocDetails
+					FROM [COM_DocTextData]  WITH(NOLOCK)
+					WHERE  AccDocDetailsID=@Acc''		
+					EXEC sp_executesql @sql,N''@AccDocDetails INT,@Acc INT'',@AccDocDetails,@Acc 
+					
+
+				if(@Action=1)
+				begin
+					select @OldvouNO=voucherNo,@seqno=DocSeqNo,@oldstatus=StatusID from ACC_DocDetails with(nolock)
+					where AccDocDetailsID=@Acc
+					
+					 select @BillDate=DocDate,@ConDate=ConvertedDate from ACC_DocDetails with(nolock)
+					 where AccDocDetailsID=@AccDocDetails
+			    
+					update B
+					set B.docno=@NewVoucherNO,B.DocDate=@BillDate,B.DocType=@DocumentType,B.StatusID=@status,B.ConvertedDate=@ConDate
+					FROM com_billWise B WITH(NOLOCK)
+					where B.docno=@OldvouNO and B.DocSeqNo=@seqno
+					
+					update B
+					set B.Refdocno=@NewVoucherNO,B.RefDocDate=@BillDate,B.RefStatusID=@status
+					FROM com_billWise B WITH(NOLOCK)
+					where B.Refdocno=@OldvouNO and B.RefDocSeqNo=@seqno					
+				end
+		
+		 
+			--created by ,createddate
+		set @Columnname='''' 
+		select @Columnname=syscolumnname from [ADM_COSTCENTERDEF] WITH(NOLOCK)
+		where costcenterid=@CCID and 
+		LocalReference is not null and LinkData is not null 
+		 and LocalReference=79 and LinkData=24060
+		 if(@Columnname is not null and @Columnname like ''dcAlpha%'')
+		 begin
+			 set @sql=''update COM_DocTextData
+			 set ''+@Columnname+''=''''''+@UserName+'''''' 
+			 where AccDocDetailsID =''+convert(nvarchar,@AccDocDetails)
+			 exec (@sql)
+		 end  
+		
+		set @Columnname='''' 
+		select @Columnname=syscolumnname from [ADM_COSTCENTERDEF] WITH(NOLOCK)
+		where costcenterid=@CCID and 
+		LocalReference is not null and LinkData is not null 
+		 and LocalReference=79 and LinkData=24061
+		 if(@Columnname is not null and @Columnname like ''dcAlpha%'')
+		 begin
+			 set @sql=''update COM_DocTextData
+			 set ''+@Columnname+''=''''''+CONVERT(nvarchar,convert(datetime,@dt),106)+'''''' 
+			 where AccDocDetailsID =''+convert(nvarchar,@AccDocDetails)
+			 exec (@sql)
+		 end  
+		 end
+		 
+		 if(@BRDim<>'''')
+		 BEGIN
+			 set @sql=''update a
+			 set ''+@BRDim+''
+			 from COM_DocCCData a WITH(NOLOCK)
+			 where AccDocDetailsID =''+convert(nvarchar,@Acc)
+			 
+			 set @sql=@sql+''  update a
+			 set ''+@BRDim+''
+			 from COM_DocCCData a WITH(NOLOCK)
+			 join Acc_DocDetails b WITH(NOLOCK) on a.AccDocDetailsID=b.AccDocDetailsID
+			 where b.RefCCID=400 and b.RefNodeid =''+convert(nvarchar,@Acc)			 
+			 
+			 exec (@sql)
+			
+		 END
+		 
+		  if(@Action=0)
+		  begin
+				if(@oldPDCStatus=369)
+				begin
+					select @CostCenterID=CostCenterID,@OldvouNO=voucherNo,@seqno=DocSeqNo,@oldstatus=StatusID,@DocumentType=DocumentType from ACC_DocDetails with(nolock)
+					where AccDocDetailsID=@Acc
+					 
+					select @CCID=ConvertAs,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+					if(@PrefValue=''true'')
+					begin
+						select @CCID=IntermediateConvertion,@Series=Series from ADM_DOCUMENTTYPES with(nolock) where CostCenterID=@CostCenterID
+					end
+						 
+					select @NewVoucherNO=voucherNo,@BillDate=DocDate,@seqno=DocSeqNo,@DocumentType=DocumentType from ACC_DocDetails with(nolock)
+					where RefCCID=400 and RefNodeID=@Acc and CostCenterID=@CCID
+			 
+				end
+				ELSE
+					select @BillDate=DocDate,@DocumentType=DocumentType from ACC_DocDetails with(nolock)
+					where voucherNo=@NewVoucherNO
+			 
+				 select @NewBillDate=DocDate from ACC_DocDetails with(nolock)
+				 where voucherno=@billwiseVNO
+			    
+				set @sql =''insert into com_billWise([DocNo]
+           ,[DocSeqNo]
+           ,[AccountID]
+           ,[AdjAmount]
+           ,[AdjCurrID]
+           ,[AdjExchRT]
+           ,[DocDate]
+           ,[DocDueDate]
+           ,[DocType]
+           ,[IsNewReference]
+           ,[RefDocNo]
+           ,[RefDocSeqNo]
+           ,[RefDocDate]
+           ,[RefDocDueDate]
+           ,[RefBillWiseID]
+           ,[DiscAccountID]
+           ,[DiscAmount]
+           ,[DiscCurrID]
+           ,[DiscExchRT]
+           ,[Narration]
+           ,[IsDocPDC]          
+           ,''+@CCCols+''[AmountFC]
+           ,[BillNo]
+           ,[BillDate]
+           ,[StatusID]
+           ,[RefStatusID]
+           ,[ConvertedDate])
+				SELECT ''''''+convert(nvarchar(max),@billwiseVNO)+''''''
+					  ,[DocSeqNo]
+					  ,[AccountID]
+					  ,-[AdjAmount]
+					  ,[AdjCurrID]
+					  ,[AdjExchRT]
+					  ,''''''+convert(nvarchar(max),@NewBillDate)+''''''
+					  ,[DocDueDate]
+					  ,''+convert(nvarchar(max),@BillWiseDocType)+''
+					  ,0
+					  ,''''''+convert(nvarchar(max),@NewVoucherNO)+''''''
+					  ,[DocSeqNo]
+					  ,''''''+convert(nvarchar(max),@BillDate)+''''''
+					  ,[DocDueDate]
+					  ,[RefBillWiseID]
+					  ,[DiscAccountID]
+					  ,[DiscAmount]
+					  ,[DiscCurrID]
+					  ,[DiscExchRT]
+					  ,[Narration]
+					  ,[IsDocPDC]
+					  ,''+@CCCols+''-[AmountFC],NULL,NULL,''+convert(nvarchar(max),@status)+'',''+convert(nvarchar(max),@status)+'',null
+				  FROM [COM_Billwise] with(nolock)
+				where docno=''''''+convert(nvarchar(max),@OldvouNO)+'''''' and DocSeqNo=''+convert(nvarchar(max),@seqno)
+				exec(@sql)
+		
+			
+				update B
+				set B.docno=@NewVoucherNO,B.docdate=@BillDate,B.AdjAmount=AdjAmount,B.AmountFC=AmountFC,B.DocType=@DocumentType
+				,B.StatusID=@status,B.RefStatusID=null,B.Refdocno=NULL,B.RefDocSeqNo=NUll,B.RefDocDate=NULL,B.RefDocDueDate=NULL,B.IsNewReference=1
+				FROM com_billWise B WITH(NOLOCK)
+				where B.docno=@OldvouNO and B.DocSeqNo=@seqno
+				
+				
+				if((select COUNT(BillwiseID) from com_billwise WITH(NOLOCK)
+				where docno=@NewVoucherNO and DocSeqNo=@seqno)>1)
+				BEGIN
+					declare @amt float,@fcamt float,@billid INT
+
+					select @billid=min(BillwiseID),@amt=sum(AdjAmount),@fcamt=sum(AmountFC) from com_billWise with(nolock)
+					where docno=@NewVoucherNO and DocSeqNo=@seqno
+
+					update B
+					set B.AdjAmount=@amt,B.AmountFC=@fcamt
+					FROM com_billWise B WITH(NOLOCK)
+					where B.BillwiseID=@billid 
+					
+					
+					if(@dimWiseCurr>50000)
+					BEGIN
+						set @sql='' declare @amtBc float
+						
+						select @amtBc=sum(AmountBC) from com_billWise with(nolock)
+						where docno=''''''+@NewVoucherNO+'''''' and DocSeqNo=''+convert(nvarchar,@seqno)+''
+
+						update B
+						set B.AmountBC=@amtBc
+						FROM com_billWise B WITH(NOLOCK)
+						where B.BillwiseID=''+convert(nvarchar,@billid)
+					
+						exec(@sql)
+					END
+
+					delete B from com_billWise B WITH(NOLOCK)
+					where BillwiseID<>@billid and docno=@NewVoucherNO and DocSeqNo=@seqno
+					
+					select @billid=min(BillwiseID),@amt=sum(AdjAmount),@fcamt=sum(AmountFC) from com_billWise with(nolock)
+					where DocNo=@billwiseVNO and RefDocNo=@NewVoucherNO and RefDocSeqNo=@seqno and IsNewReference=0
+
+					update B
+					set B.AdjAmount=@amt,B.AmountFC=@fcamt
+					FROM com_billWise B WITH(NOLOCK)
+					where B.BillwiseID=@billid 
+					
+					delete B from com_billWise B WITH(NOLOCK)
+					where BillwiseID<>@billid and docno=@billwiseVNO  and IsNewReference=0
+				END
+				
+				if(@dimWiseCurr>50000)
+				BEGIN
+					set @sql=''update com_billWise 
+					set AmountBC=t.AmountBC,ExhgRtBC=t.ExhgRtBC
+					from (select a.BillwiseID id,b.AmountBC,b.ExhgRtBC from COM_Billwise a WITH(NOLOCK)
+					join COM_Billwise b WITH(NOLOCK) on a.RefDocNo=b.DocNo and a.RefDocSeqNo=b.DocSeqNo
+					where a.DocNo=''''''+@billwiseVNO+'''''') as t
+					where BillwiseID=id''
+					
+					exec(@sql)
+				END	
+		  end
+		 
+		end	
+		
+		if(@Action=0)
+		BEGIN			
+			update A
+			set A.BillDate=@IsReplace
+			FROM ACC_DocDetails A WITH(NOLOCK)
+			where A.AccDocDetailsID=@Acc or (A.RefCCID=400 and A.RefNodeid=@Acc)
+		END
+		if (select count(*) from sys.columns a
+			join sys.tables b on a.object_id=b.object_id
+			where b.name=''COM_DocTextData''  and a.name in(''dcAlpha48'',''dcAlpha49'',''dcAlpha47'',''dcAlpha50''))=4
+			BEGIN
+				set @sql =''update COM_DocTextData 
+				set dcAlpha47=''''''+@PdcDoc+'''''',dcAlpha48=''''''+@ConDoc+'''''',dcAlpha49=''''''+@InterDOc+'''''',dcAlpha50=''''''+@BounceDoc+''''''
+				from COM_DocTextData a WITH(NOLOCK)
+				join ACC_DocDetails b WITH(NOLOCK) on a.AccDocDetailsID=b.AccDocDetailsID
+				where b.AccDocDetailsID=''+convert(nvarchar(max),@Acc)+'' or (b.RefCCID=400 and b.RefNodeid=''+convert(nvarchar(max),@Acc)+'')''
+				exec(@sql)
+			END
+		if(@Action in(1,0))
+		BEGIN
+			update A
+			set A.converteddate=case when @PostonConversionDate=1 then floor(convert(float,getdate()))
+				when @PostedDate is not null then convert(float,@PostedDate)
+			 when A.[ChequeMaturityDate] is not null and A.[ChequeMaturityDate]>0 then A.[ChequeMaturityDate]
+			 when A.[ChequeDate] is not null and A.[ChequeDate]>0 then A.[ChequeDate]
+			 else A.DocDate end 
+			 FROM ACC_DocDetails A WITH(NOLOCK)
+			where A.AccDocDetailsID=@Acc
+		END
+		
+		set @I=@I+1;
+		
+		select @documenttype=documenttype,@CostCenterID=CostCenterID,@DocID=DocID from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc		
+		
+		if (@documenttype in(19) and exists(select value from com_costcenterpreferences WITH(NOLOCK)
+		WHere costcenterid=92 and name =''EnableManagProp'' and value=''true''))
+		BEGIN
+			if(@Action=1)
+			BEGIN
+				set @sql=''spRen_CommisionPosting''
+				exec @sql @Acc,@CostCenterID,@DocID,@UserID,@LangID
+			END	
+			ELSE if(@Action in(0,2))
+			BEGIN
+				set @docid=0
+				select @ccid=costcenterid,@docid=docid from inv_docdetails WITH(NOLOCK) 
+				where refccid=400 and refnodeid=@Acc and statusid<>376
+				if(@docid>0)
+				BEGIN	
+					if(@Action =0)
+						set @sql=''PDC Bounced''
+					ELSE if(@Action =2)
+						set @sql=''PDC UnConverted''
+							
+					EXEC	@retValue = [dbo].[spDOC_SuspendInvDocument]
+							@CostCenterID = @ccid,
+							@DocID = @docid,
+							@DocPrefix = N'''',
+							@DocNumber = N'''',
+							@Remarks =@sql,
+							@LockWhere = N'''',
+							@SuspendAll = 0,
+							@sysinfo = @sysinfo,
+							@AP = @AP,
+							@UserID = @UserID,
+							@UserName =@UserName,
+							@RoleID = @RoleID,
+							@LangID = @LangID
+				
+							    
+					 --EXEC @retValue = [dbo].[spDOC_DeleteInvDocument]  
+					 --@CostCenterID = @ccid,  
+					 --@DocPrefix = '''',  
+					 --@DocNumber = '''',
+					 --@DocID=@docid,
+					 --@UserID = @UserID,  
+					 --@UserName = @UserName,  
+					 --@LangID = @LangID,
+					 --@RoleID=@RoleID
+				END 
+				
+				set @docid=0
+				select @ccid=costcenterid,@docid=docid from inv_docdetails WITH(NOLOCK) 
+				where refccid=400 and refnodeid=@Acc and statusid<>376
+				if(@docid>0)
+				BEGIN				    
+						EXEC	@retValue = [dbo].[spDOC_SuspendInvDocument]
+							@CostCenterID = @ccid,
+							@DocID = @docid,
+							@DocPrefix = N'''',
+							@DocNumber = N'''',
+							@Remarks = @sql,
+							@LockWhere = N'''',
+							@SuspendAll = 0,
+							@sysinfo = @sysinfo,
+							@AP = @AP,
+							@UserID = @UserID,
+							@UserName =@UserName,
+							@RoleID = @RoleID,
+							@LangID = @LangID
+				END 
+			END			
+		END
+		
+		set @sql=''''
+		select @sql=SpName from ADM_DocFunctions a WITH(NOLOCK) where CostCenterID=@CostCenterID and Mode=13
+		if(@sql<>'''')
+		BEGIN
+			exec @sql @Acc,@Action,@UserID,@LangID
+		END
+		
+		if(@Action=0 and @IsReplace=0)
+		BEGIN
+			select @CostCenterID=CostCenterID,@DocID=DocID from ACC_DocDetails with(nolock) where AccDocDetailsID=@Acc
+			EXEC spCOM_SetNotifEvent 429,@CostCenterID,@DocID,@CompanyGUID,@UserName,@UserID,@RoleID
+		END	
+
+		--Select @XMLNode = DocXML , @ACCDetailsID = AccDocDetailsID from @TBL where ID=@I
+		
+		set @AUTOCCID=0					
+	    SELECT @AUTOCCID=ISNULL(X.value(''@CCID'',''INT''),0)  from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+		print @AUTOCCID
+	    if (@XMLNode Is not null and @AUTOCCID <> 0)
+		begin			
+		
+			SELECT @AUTOCCID=X.value(''@CCID'',''INT'')
+			from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+
+			SELECT @ddxml=CONVERT(NVARCHAR(MAX), X.query(''DOCXML''))
+			from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+			
+			SELECT @bxml=CONVERT(NVARCHAR(MAX), X.query(''BillXML''))
+			from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+			
+			IF (ISNULL(@bxml,'''')<>'''')
+			BEGIN
+				set @bxml=Replace(@bxml,''<BillXML>'','''')
+				set @bxml=Replace(@bxml,''</BillXML>'','''')
+			END
+			
+			set @DetIDS=''''
+			SELECT @DetIDS=X.value(''@DocDetIDs'',''nvarchar(max)'')
+			from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+			
+			SELECT @ddID=X.value(''@DocID'',''INT'')
+			from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+			
+			set @TEmpWid=0
+			SELECT @TEmpWid=ISNULL(X.value(''@WOrkFlowID'',''int''),0)
+			from @XMLNode.nodes(''/AutoPOstXML'') as Data(X)
+			
+			set @ddxml=Replace(@ddxml,''<RowHead/>'','''')
+			set @ddxml=Replace(@ddxml,''</DOCXML>'','''')
+			set @ddxml=Replace(@ddxml,''<DOCXML>'','''')
+			set @Prefix=''''
+			EXEC [sp_GetDocPrefix] @ddxml,@DocDate,@AUTOCCID,@Prefix output
+			
+			
+			set @SQL=''<XML ''
+			if(@DetIDS<>'''')
+				set @SQL=@SQL+'' DetailIds="''+@DetIDS+''" ''
+			
+			set @SQL=@SQL+''></XML>''
+			
+			EXEC @return_value = [dbo].[spDOC_SetTempInvDoc]      
+			  @CostCenterID = @AUTOCCID,      
+			  @DocID = @ddID,      
+			  @DocPrefix = @Prefix,      
+			  @DocNumber = N''1'',      
+			  @DocDate = @DocDate,      
+			  @DueDate = NULL,      
+			  @BillNo = N'''',      
+			  @InvDocXML =@ddxml,      
+			  @BillWiseXML = @bxml,      
+			  @NotesXML = N'''',      
+			  @AttachmentsXML = N'''',    
+			  @ActivityXML = @SQL,       
+			  @IsImport = 0,      
+			  @LocationID = 0,      
+			  @DivisionID = 0 ,      
+			  @WID = @TEmpWid,      
+			  @RoleID = @RoleID,      
+			  @DocAddress = N'''',      
+			  @RefCCID = 400,    
+			  @RefNodeid  = @ACCDetailsID,    
+			  @CompanyGUID = @CompanyGUID,      
+			  @UserName = @UserName,      
+			  @UserID = @UserID,      
+			  @LangID = @LangID    			  
+			 
+		END
+
+	End
+		
+		
+	if(@Action=1)
+	begin
+		select a.AccDocDetailsID,A.IsReplace,d.VoucherNo, d.AccDocDetailsID as ConvertedAccDocID,
+		(select top 1   status from com_status with(nolock) where statusid =d.statusid) as ConvertedStatus, d.StatusID,
+		(select  top 1 voucherno from ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeid=A.AccDocDetailsID and 
+						CostCenterID =(select IntermediateConvertion from ADM_DocumentTypes with(nolock) where  CostCenterID=
+						(Select top 1 CostCenterid from acc_docdetails with(nolock) where AccDocDetailsID= A.AccDocDetailsID))) InterMediateVoucherNO,
+		(select top 1 AccDocDetailsID from ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeid=A.AccDocDetailsID and 
+		CostCenterID =(select IntermediateConvertion from ADM_DocumentTypes  with(nolock) where  CostCenterID=
+		(Select top 1 CostCenterid from acc_docdetails with(nolock) where AccDocDetailsID= A.AccDocDetailsID))) InterMediateDocID
+		from acc_docdetails D WITH(NOLOCK)
+		join @TBL A ON A.AccDocDetailsID=D.RefNodeid  and d.RefCCID=400 
+		where d.costcenterid =(select ConvertAS from ADM_DocumentTypes D with(nolock) where d.CostCenterID =
+		(select costcenterid from acc_docdetails with(nolock) where Accdocdetailsid=A.AccDocDetailsID))
+	end
+	else if(@Action=0)
+	begin 
+		select a.AccDocDetailsID, A.IsReplace,d.VoucherNo, d.AccDocDetailsID as ConvertedAccDocID,
+		(select   top 1 status from com_status with(nolock) where statusid =d.statusid) as ConvertedStatus, d.StatusID,
+		(select top 1 voucherno from ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeid=A.AccDocDetailsID and 
+						CostCenterID =(select IntermediateConvertion from ADM_DocumentTypes with(nolock)  where  CostCenterID=
+						(Select top 1 CostCenterid from acc_docdetails with(nolock) where AccDocDetailsID= A.AccDocDetailsID))) InterMediateVoucherNO,
+		(select top 1 AccDocDetailsID from ACC_DocDetails with(nolock) where RefCCID=400 and RefNodeid=A.AccDocDetailsID and 
+		CostCenterID =(select IntermediateConvertion from ADM_DocumentTypes with(nolock)  where  CostCenterID=
+		(Select top 1 CostCenterid from acc_docdetails with(nolock) where AccDocDetailsID= A.AccDocDetailsID))) InterMediateDocID
+		from acc_docdetails D WITH(NOLOCK)
+		join @TBL A ON A.AccDocDetailsID=D.RefNodeid  and d.RefCCID=400 
+		where d.costcenterid =(select bounce from ADM_DocumentTypes D with(nolock) where d.CostCenterID =
+		(select costcenterid from acc_docdetails with(nolock) where Accdocdetailsid=A.AccDocDetailsID))
+	end
+	ELSE 
+		SELECT 1 where 1<>1
+		
+	--HOLD PDC	
+	IF @HoldXML!=''''
+	BEGIN		
+		Declare @TBLHOLD TABLE(ID INT IDENTITY(1,1),AccDocDetailsID INT,HoldDimension INT,HoldDate nvarchar(50),Remarks nvarchar(max))
+		set @XMl=@HoldXML
+		insert into @TBLHOLD
+		select X.value(''@ID'',''INT''),X.value(''@HoldDimension'',''INT''),X.value(''@HoldDate'',''nvarchar(20)''),X.value(''@HoldRemarks'',''nvarchar(max)'')
+		from @XMl.nodes(''/XML/Row'') as Data(X)
+
+		select @I=1,@Cnt=count(*) from @TBLHOLD
+		
+		while(@I<=@Cnt)
+		Begin
+			select @Acc=AccDocDetailsID,@HoldDimID=HoldDimension,@HoldDate=HoldDate,@HoldDateRemarks=Remarks from @TBLHOLD where ID=@I
+			set @SQL=''update com_docccdata set dcCCNID''+convert(nvarchar,@HoldDim)+''=''+convert(nvarchar,@HoldDimID)+'' where AccDocDetailsID=''+convert(nvarchar,@Acc)
+			if(@HoldDateField!='''' or @HoldDateRemarksField!='''')
+			begin
+				set @SQL=@SQL+''
+				update com_doctextdata set ''
+				if(@HoldDateField!='''')
+				begin
+					if @HoldDate is null
+						set @SQL=@SQL+''dcAlpha''+convert(nvarchar,@HoldDateField)+''=null''
+					else
+						set @SQL=@SQL+''dcAlpha''+convert(nvarchar,@HoldDateField)+''=''''''+@HoldDate+''''''''
+				end
+				if(@HoldDateRemarksField!='''')
+				begin
+					if(@HoldDateField!='''')
+						set @SQL=@SQL+'',''
+					if @HoldDateRemarks is null
+						set @SQL=@SQL+''dcAlpha''+convert(nvarchar,@HoldDateRemarksField)+''=null''
+					else
+						set @SQL=@SQL+''dcAlpha''+convert(nvarchar,@HoldDateRemarksField)+''=''''''+replace(@HoldDateRemarks,'''''''','''''''''''')+''''''''
+				end
+				set @SQL=@SQL+'' where AccDocDetailsID=''+convert(nvarchar,@Acc)
+			end
+			exec(@SQL)
+			set @I=@I+1
+		end
+	END
+	
+	 
+
+	SELECT distinct VoucherNo from acc_docdetails D WITH(NOLOCK)
+	join @TBL a on d.AccDocDetailsID=a.AccDocDetailsID
+	WHERE isLock=1
+	
+COMMIT TRANSACTION 
+--ROLLBACK TRANSACTION
+
+SELECT ErrorMessage,ErrorNumber FROM COM_ErrorMessages WITH(nolock) 
+WHERE ErrorNumber=100 AND LanguageID=@LangID
+SET NOCOUNT OFF;  
+RETURN 1
+END TRY
+BEGIN CATCH  
+	IF ERROR_NUMBER()=50000
+	BEGIN
+		if(ERROR_MESSAGE()=-373)
+			SELECT ErrorMessage+@NewVoucherNO ErrorMessage,ErrorNumber FROM COM_ErrorMessages WITH(NOLOCK) WHERE ErrorNumber=ERROR_MESSAGE() AND LanguageID=@LangID
+		else
+			SELECT ErrorMessage,ErrorNumber FROM COM_ErrorMessages WITH(NOLOCK) WHERE ErrorNumber=ERROR_MESSAGE() AND LanguageID=@LangID
+	END
+	ELSE
+	BEGIN
+		SELECT ErrorMessage, ERROR_MESSAGE() AS ServerMessage,ERROR_NUMBER() AS ErrorNumber, ERROR_PROCEDURE()AS ProcedureName, ERROR_LINE() AS ErrorLine
+		FROM COM_ErrorMessages WITH(NOLOCK) WHERE ErrorNumber=-999 AND LanguageID=@LangID
+	END
+ROLLBACK TRANSACTION
+SET NOCOUNT OFF  
+RETURN -999   
+END CATCH
+
+' 
+END
+GO
+
+
+
+GO
+/****** Object:  StoredProcedure [dbo].[spDOC_GetLinkReferenceData]    Script Date: 25-11-2026 17:20:24 ******/
+IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[spDOC_GetLinkReferenceData]') AND type in (N'P', N'PC'))
+DROP PROCEDURE [dbo].[spDOC_GetLinkReferenceData]
+GO
+/****** Object:  StoredProcedure [dbo].[spDOC_GetLinkReferenceData]    Script Date: 25-11-2026 17:20:24 ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[spDOC_GetLinkReferenceData]') AND type in (N'P', N'PC'))
+BEGIN
+EXEC dbo.sp_executesql @statement = N'
+CREATE procedure [dbo].[spDOC_GetLinkReferenceData]  
+@COSTCENTERCOlID INT,  --50003
+@DOCUMENTID INT,  --40070
+@NODEID INT,  --2
+@DocDate Datetime,
+@CreditAccount INT,
+@ccxml nvarchar(max),
+@ProfileExists bit=0,
+@DocumentLinkDefID INT=0,      
+@LocationID INT=0,        
+@DivisionID  INT=0,       
+@DueDate Datetime = null ,       
+@DocID  INT=0,
+@DbAcc INT=0,
+@CrAcc INT=0,
+@DimWhere nvarchar(max)='''',
+@UserID INT=0, 
+@LangID int=1,
+@RoleID int=0
+AS  
+ 
+BEGIN TRY    
+SET NOCOUNT ON;  
+
+DECLARE @TABLE NVARCHAR(50),@QUERY NVARCHAR(MAX),@AccWhere NVARCHAR(MAX),@TEMPCOLUMN NVARCHAR(500),@COLUMN NVARCHAR(50) , @DUPLICATECODE NVARCHAR(500),@tempCode NVARCHAR(500)
+DECLARE @ID NVARCHAR(100),@COLUMNCNT INT ,@COLUMNS NVARCHAR(MAX),@TableName NVARCHAR(100),@Join NVARCHAR(MAX),@sql nvarchar(max),@dependancy int
+DECLARE @FeatureID INT,@FeatureTableName NVARCHAR(100),@COSTCENTERID INT,@xml xml,@Where nvarchar(max),@CID INT,@CurrencyID INT
+declare @lOCATION INT,@IsParent BIT,@ccWhere nvarchar(max),@IncludeCC nvarchar(max),@isHist bit,@linkData INT,@dec int,@UserColumnType nvarchar(max)
+
+	set @dec=2
+	select @dec=convert(int,value) from adm_globalpreferences WITH(NOLOCK)
+	where name =''DecimalsinAmount'' and isnumeric(value)=1
+
+	SELECT @COSTCENTERID=ColumnCostCenterID from ADM_CostCenterDef WITH(NOLOCK) where CostCenterColID=@COSTCENTERCOlID
+	declare @cctable table(ID INT IDENTITY(1,1),CCID nvarchar(50)) 
+	SELECT @TableName=TABLENAME FROM ADM_FEATURES WITH(NOLOCK) WHERE FEATUREID=@COSTCENTERID 
+
+	declare @dims TABLE(ID INT IDENTITY(1,1),CCID int,NodeID INT)
+	set @XML=@ccxml
+	insert into @dims
+	SELECT X.value(''@CostCenterID'',''int''),X.value(''@NODEID'',''INT'')
+	from @XML.nodes(''/XML/Row'') as Data(X) 
+
+
+	if(@CostCenterID=2)
+	begin
+		declare @includepdc nvarchar(10),@includeunposted nvarchar(10)
+		set @AccWhere=''''		
+				
+		select @includepdc=value from adm_globalpreferences with(nolock)
+		where name=''IncludePDCs''
+		
+		select @includeunposted=value from adm_globalpreferences with(nolock)
+		where name=''IncludeUnPostedDocs''
+		
+		if(@includepdc=''true'')
+		begin
+			if(@includeunposted<>''true'')
+				set @AccWhere=@AccWhere+'' and ((DocumentType not in(14,19) and StatusID=369) or (DocumentType in(14,19) and StatusID=370))''
+			else
+				set @AccWhere=@AccWhere+'' and (DocumentType not in(14,19) or (DocumentType in(14,19) and StatusID=370))''
+		end	
+		else
+			set @AccWhere=@AccWhere+'' and DocumentType not in(14,19)''
+			
+		if(@includeunposted<>''true'' and @includepdc<>''true'')
+			set @AccWhere=@AccWhere+'' and StatusID=369''
+	end
+	
+	IF(@COSTCENTERID =2)
+		SET @ID = ''ACCOUNTID''
+	ELSE IF(@COSTCENTERID =3)
+		SET @ID = ''PRODUCTID''
+	ELSE IF(@COSTCENTERID =83)
+		SET @ID = ''CustomerID''	
+	ELSE IF(@COSTCENTERID =65)
+		SET @ID = ''ContactID''					
+	ELSE 
+		SET @ID = ''NODEID''
+	 
+	declare @TEMPLINKTABLE TABLE (ID INT IDENTITY(1,1) ,SYSCOLUMNNAME NVARCHAR(100),FCCID INT,COLUMNNAME NVARCHAR(100),CCID INT,IsParent BIT,inclcc nvarchar(max),dependancy int,filterinuse bit,FeatureID int,Prob bit,LinkData INT)
+	
+	INSERT INTO @TEMPLINKTABLE 
+	SELECT ISNULL(CDF.SYSCOLUMNNAME,C.LinkData),ISNULL(CDF.ColumnCostCenterID,C.linkdata) , C.SYSCOLUMNNAME,C.ColumnCostCenterID,0,c.LastValueVouchers,C.dependancy
+	,isnull(PDF.IsColumnInUse,0) as filterinuse
+	,CDF.CostCenterID,case when C.linkdata is null and PDF.syscolumnname like ''ccnid%'' and pdf.UserProbableValues=''h'' then 1 when CDF.UserProbableValues=''h'' then 1 else 0 end ,C.linkdata
+	FROM ADM_COSTCENTERDEF C WITH(NOLOCK) 
+	LEFT JOIN ADM_CostCenterDef CDF WITH(NOLOCK)  ON C.linkdata = CDF.CostCenterColID 
+	LEFT JOIN ADM_CostCenterDef PDF WITH(NOLOCK)  ON PDF.costcenterid = @COSTCENTERID and PDF.syscolumnname=REPLACE(C.SYSCOLUMNNAME,''dc'','''')
+	WHERE C.CostCenterID = @DOCUMENTID AND (c.LocalReference = @COSTCENTERCOlID OR c.LocalReference = -@COSTCENTERCOlID)
+	and  (@DOCUMENTID in (154) or C.linkdata is null or C.linkdata not in (-100,-101,-102,276,277,22786,22787,22788,22789,22790,22791,22792,22793,22794,22795,22796,22797,22798,22799,22820,22821))
+	and not (C.linkdata is not null and (@COSTCENTERID =3 and C.linkdata<0))
+	and C.SysColumnName not like ''dccalc%''
+	
+	if(@COSTCENTERID =3 )
+	BEGIN
+		INSERT INTO @TEMPLINKTABLE
+		SELECT ISNULL(CDF.SYSCOLUMNNAME,(C.linkdata*-1)),ISNULL(CDF.ColumnCostCenterID,(C.linkdata*-1)) , C.SYSCOLUMNNAME,C.ColumnCostCenterID,1,'''',0,0,CDF.CostCenterID,0,C.linkdata
+			FROM ADM_COSTCENTERDEF C WITH(NOLOCK) 
+		LEFT JOIN ADM_CostCenterDef CDF WITH(NOLOCK)  ON (C.linkdata*-1) = CDF.CostCenterColID    
+		WHERE C.CostCenterID = @DOCUMENTID AND  c.LocalReference = @COSTCENTERCOlID 
+		and  C.linkdata is not null and C.linkdata<0	and  C.linkdata not in (-100,-101,-102)
+		and C.SysColumnName not like ''dccalc%''
+		union all
+		SELECT CDF.SYSCOLUMNNAME,0 , C.SYSCOLUMNNAME,0,0,'''',0,0,0,0,C.linkdata
+		FROM ADM_COSTCENTERDEF C WITH(NOLOCK) 	
+		LEFT JOIN ADM_CostCenterDef CDF WITH(NOLOCK)  ON C.linkdata = CDF.CostCenterColID
+		WHERE C.CostCenterID = @DOCUMENTID AND  c.LocalReference = 79 
+		and  C.linkdata =225
+	END
+	
+	declare @LocWise bit,@DivWise bit,@DIVIS INT,@DimWise INT
+	select @LocWise=value from adm_globalpreferences WITH(NOLOCK) where name=''EnableLocationWise''
+	select @DivWise=value from adm_globalpreferences WITH(NOLOCK) where name=''EnableDivisionWise''
+	SELECT @DimWise=ISNULL(CONVERT(INT,value),0) from adm_globalpreferences WITH(NOLOCK) where name=''DimWiseCreditDebit''
+
+	if(@LocWise=1)
+		select @LocWise=value from adm_globalpreferences WITH(NOLOCK) where name=''LW CreditDebit'' 
+	if(@DivWise=1)
+		select @DivWise=value from adm_globalpreferences WITH(NOLOCK) where name=''DW CreditDebit''
+	--Select @LocWise ,@COSTCENTERID
+	IF(@COSTCENTERID = 2 OR (@LocWise=1 AND @COSTCENTERID=50001) OR (@DivWise=1 AND @COSTCENTERID=50002) OR (@DimWise>0 AND @COSTCENTERID=@DimWise) )
+	BEGIN
+		INSERT INTO @TEMPLINKTABLE 
+		SELECT ISNULL(CDF.SYSCOLUMNNAME,C.LinkData),ISNULL(CDF.ColumnCostCenterID,C.linkdata) , C.SYSCOLUMNNAME,C.ColumnCostCenterID,0,c.LastValueVouchers,C.dependancy
+		,(select isnull(IsColumnInUse,0) FROM ADM_CostCenterDef with(nolock) where costcenterid=@COSTCENTERID and  syscolumnname=REPLACE(C.SYSCOLUMNNAME,''dc'','''')) as filterinuse
+		,CDF.CostCenterID,0,C.linkdata
+		FROM ADM_COSTCENTERDEF C WITH(NOLOCK) 
+		LEFT JOIN ADM_CostCenterDef CDF WITH(NOLOCK)  ON C.linkdata = CDF.CostCenterColID    
+		WHERE C.CostCenterID = @DOCUMENTID and C.linkdata in (49994,49995,49996,49997,49998,49999)
+	END
+	set @Join=''''
+	SELECT @COLUMNCNT = COUNT(ID)  FROM @TEMPLINKTABLE
+ 
+	--Select * from @TEMPLINKTABLE
+
+	DECLARE @I INT,@LinkFeatureID int
+	
+ 	SET @I = 1
+    WHILE (@COLUMNCNT >= @I)
+    BEGIN 
+		set @IncludeCC=''''
+		SELECT @TEMPCOLUMN = SYSCOLUMNNAME,@COLUMN = COLUMNNAME,@IsParent=IsParent,@IncludeCC=isnull(inclcc,''''),@LinkFeatureID=FeatureID,@isHist=Prob,@linkData=LinkData
+		FROM @TEMPLINKTABLE WHERE ID =  @I  			
+
+
+		IF @TEMPCOLUMN=''-1''
+			SET @TEMPCOLUMN=''addr.AddressName AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-2''
+			SET @TEMPCOLUMN=''addr.ContactPerson AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-3''
+			SET @TEMPCOLUMN=''addr.Address1 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-4''
+			SET @TEMPCOLUMN=''addr.Address2 AS ''+ @COLUMN		
+		ELSE IF @TEMPCOLUMN=''-5''
+			SET @TEMPCOLUMN=''addr.Address3 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-6''
+			SET @TEMPCOLUMN=''addr.City AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-7''
+			SET @TEMPCOLUMN=''addr.State AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-8''
+			SET @TEMPCOLUMN=''addr.Zip AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-9''
+			SET @TEMPCOLUMN=''addr.Country AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-10''
+			SET @TEMPCOLUMN=''addr.Phone1 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-11''
+			SET @TEMPCOLUMN=''addr.Phone2 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-12''
+			SET @TEMPCOLUMN=''addr.Fax AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-13''
+			SET @TEMPCOLUMN=''addr.Email1 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-14''
+			SET @TEMPCOLUMN=''addr.Email2 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-15''
+			SET @TEMPCOLUMN=''addr.URL AS ''+ @COLUMN
+
+		ELSE IF @TEMPCOLUMN=''-16''
+			SET @TEMPCOLUMN=''bill.AddressName AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-17''
+			SET @TEMPCOLUMN=''bill.ContactPerson AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-18''
+			SET @TEMPCOLUMN=''bill.Address1 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-19''
+			SET @TEMPCOLUMN=''bill.Address2 AS ''+ @COLUMN		
+		ELSE IF @TEMPCOLUMN=''-20''
+			SET @TEMPCOLUMN=''bill.Address3 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-21''
+			SET @TEMPCOLUMN=''bill.City AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-22''
+			SET @TEMPCOLUMN=''bill.State AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-23''
+			SET @TEMPCOLUMN=''bill.Zip AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-24''
+			SET @TEMPCOLUMN=''bill.Country AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-25''
+			SET @TEMPCOLUMN=''bill.Phone1 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-26''
+			SET @TEMPCOLUMN=''bill.Phone2 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-27''
+			SET @TEMPCOLUMN=''bill.Fax AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-28''
+			SET @TEMPCOLUMN=''bill.Email1 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-29''
+			SET @TEMPCOLUMN=''bill.Email2 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-30''
+			SET @TEMPCOLUMN=''bill.URL AS ''+ @COLUMN 
+		ELSE IF @TEMPCOLUMN=''-31''
+			SET @TEMPCOLUMN=''ship.AddressName AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-32''
+			SET @TEMPCOLUMN=''ship.ContactPerson AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-33''
+			SET @TEMPCOLUMN=''ship.Address1 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-34''
+			SET @TEMPCOLUMN=''ship.Address2 AS ''+ @COLUMN		
+		ELSE IF @TEMPCOLUMN=''-35''
+			SET @TEMPCOLUMN=''ship.Address3 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-36''
+			SET @TEMPCOLUMN=''ship.City AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-37''
+			SET @TEMPCOLUMN=''ship.State AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-38''
+			SET @TEMPCOLUMN=''ship.Zip AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-39''
+			SET @TEMPCOLUMN=''ship.Country AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-40''
+			SET @TEMPCOLUMN=''ship.Phone1 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-41''
+			SET @TEMPCOLUMN=''ship.Phone2 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-42''
+			SET @TEMPCOLUMN=''ship.Fax AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-43''
+			SET @TEMPCOLUMN=''ship.Email1 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-44''
+			SET @TEMPCOLUMN=''ship.Email2 AS ''+ @COLUMN
+		ELSE IF @TEMPCOLUMN=''-45''
+			SET @TEMPCOLUMN=''ship.URL AS ''+ @COLUMN
+
+		ELSE IF @TEMPCOLUMN=''-201''
+			SET @TEMPCOLUMN=''contact.FirstName AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-202''
+			SET @TEMPCOLUMN=''contact.MiddleName AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-203''
+			SET @TEMPCOLUMN=''contact.LastName AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-204''
+			SET @TEMPCOLUMN=''contact.JobTitle AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-205''
+			SET @TEMPCOLUMN=''contact.Company AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-206''
+			SET @TEMPCOLUMN=''contact.Phone1 AS ''+ @COLUMN		
+		ELSE IF @TEMPCOLUMN=''-207''
+			SET @TEMPCOLUMN=''contact.Phone2 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-208''
+			SET @TEMPCOLUMN=''contact.Email1 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-209''
+			SET @TEMPCOLUMN=''contact.Fax AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-210''
+			SET @TEMPCOLUMN=''contact.Department AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-211''
+			SET @TEMPCOLUMN=''contact.Address1 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-212''
+			SET @TEMPCOLUMN=''contact.Address2 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-213''
+			SET @TEMPCOLUMN=''contact.Address3 AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-214''
+			SET @TEMPCOLUMN=''contact.City AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-215''
+			SET @TEMPCOLUMN=''contact.State AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-216''
+			SET @TEMPCOLUMN=''contact.Zip AS ''+ @COLUMN	
+		ELSE IF @TEMPCOLUMN=''-217''
+			SET @TEMPCOLUMN=''contact.Country AS ''+ @COLUMN	
+
+		ELSE IF @TEMPCOLUMN=''CompanyCountry''
+		BEGIN
+		begin
+			set @TEMPCOLUMN=(select E.acAlpha41 
+			from PACT2C.dbo.adm_company C with(nolock) inner join PACT2C.dbo.ADM_CompanyExtended E with(nolock) ON C.CompanyID=E.CompanyID where C.DBName=db_name())
+			set @TEMPCOLUMN=''''''''+isnull(@TEMPCOLUMN,'''')+'''''' as ''+@COLUMN
+		end
+		END	
+		else if @LinkFeatureID=110 and @COLUMN not like ''%CCNID%''
+		begin
+			SET @TEMPCOLUMN=''addr.''+@TEMPCOLUMN+'' AS ''+ @COLUMN
+			--set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID''
+		end	
+		--else if exists (select syscolumnname from ADM_CostCenterDef where CostCenterID=110 and CostCenterColID=-(convert(float,@TEMPCOLUMN)))
+		--begin
+		--	declare @cname nvarchar(100)
+		--	select @cname=syscolumnname from ADM_CostCenterDef where CostCenterID=110 and CostCenterColID=-(convert(float,@TEMPCOLUMN))
+		--	set @TEMPCOLUMN=''addr.''+@cname +'' AS ''+ @COLUMN
+		--end
+		ELSE IF(@TEMPCOLUMN IS NOT NULL AND @TEMPCOLUMN<>'''' AND @LinkFeatureID<>110)
+		BEGIN 
+			if(@TEMPCOLUMN like ''%CCNID%'' or @TEMPCOLUMN=''CategoryID'' or (@COSTCENTERID>50000 and @TEMPCOLUMN in(''ProductID'',''AccountID'',''RptManager'')))
+			begin
+				select @FeatureID=FCCID from  @TEMPLINKTABLE WHERE ID =  @I  			
+				SELECT @FeatureTableName=TABLENAME FROM ADM_FEATURES WITH(NOLOCK)  WHERE FEATUREID =  @FeatureID 
+
+				if(@TEMPCOLUMN=''CategoryID'')
+				BEGIN
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID''
+					if(@IsParent=1)
+					BEGIN
+						set @Join=@Join+''=pa.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''pa.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END	
+					else
+					BEGIN
+						set @Join=@Join+''=a.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END	
+				END	
+				else if(@TEMPCOLUMN=''ProductID'')
+				BEGIN
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.ProductID''
+					if(@IsParent=1)
+					BEGIN
+						set @Join=@Join+''=pc.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''pc.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END	
+					else
+					BEGIN
+						set @Join=@Join+''=c.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''c.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+
+					END	
+					set @TEMPCOLUMN=@TEMPCOLUMN+'',C''+CONVERT(nvarchar,@I)+''.ProductNAME ''+ '' AS ''+ @COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.ProductCode ''+ '' AS ''+ @COLUMN+''Code''
+				END	
+				else if(@TEMPCOLUMN=''AccountID'')
+				BEGIN
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.AccountID''
+					if(@IsParent=1)
+					BEGIN
+						set @Join=@Join+''=pc.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''pc.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END	
+					else
+					BEGIN
+						set @Join=@Join+''=c.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''c.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+
+					END	
+					set @TEMPCOLUMN=@TEMPCOLUMN+'',C''+CONVERT(nvarchar,@I)+''.AccountNAME ''+ '' AS ''+ @COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.AccountCode ''+ '' AS ''+ @COLUMN+''Code''
+				END	
+				else if(@TEMPCOLUMN=''RptManager'')
+				BEGIN
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NodeID''
+					if(@IsParent=1)
+					BEGIN
+						set @Join=@Join+''=pc.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''pc.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END	
+					else
+					BEGIN
+						set @Join=@Join+''=a.''+@TEMPCOLUMN
+						set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+
+					END	
+					set @TEMPCOLUMN=@TEMPCOLUMN+'',C''+CONVERT(nvarchar,@I)+''.Name ''+ '' AS ''+ @COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code ''+ '' AS ''+ @COLUMN+''Code''
+				END	
+				else	
+				BEGIN
+					set @CID=0
+					
+					if(@isHist=1)
+						select @CID=HistoryNodeID from COM_HistoryDetails with(nolock)
+						where Costcenterid=@costcenteriD and NodeID=@NODEID and HistoryCCID=@FeatureID
+						and fromdate<=@DocDate and (todate is null or todate>=@DocDate)
+						order by fromdate
+					
+					if(@CID>0)
+					BEGIN
+						set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=''+convert(nvarchar(max),@CID)
+						set @TEMPCOLUMN=convert(nvarchar(max),@CID)+ '' AS ''+ @COLUMN
+					END	
+					ELSE
+					BEGIN
+						set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID''
+					
+						if(@IsParent=1)
+						BEGIN
+							set @Join=@Join+''=pc.''+@TEMPCOLUMN
+							set @TEMPCOLUMN=''pc.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+						END	
+						else
+						BEGIN
+							set @Join=@Join+''=c.''+@TEMPCOLUMN
+							set @TEMPCOLUMN=''c.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+						END	
+					END	
+				END	
+				
+				if(@TEMPCOLUMN not like ''%ProductID%'' and @TEMPCOLUMN not like ''%AccountID%'' and @TEMPCOLUMN not like ''%RptManager%'')
+					set @TEMPCOLUMN=@TEMPCOLUMN+'',C''+CONVERT(nvarchar,@I)+''.NAME ''+ '' AS ''+ @COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code ''+ '' AS ''+ @COLUMN+''Code''
+			end	
+			else if(@TEMPCOLUMN = ''ParentID'')
+			begin
+				if(@Join not like ''%Par%'')
+					set @Join=@Join+'' JOIN ''+@TableName+'' Par WITH(NOLOCK) ON Par.''+@ID+''=a.ParentID ''
+				if exists(select *from adm_costcenterdef a WITH(NOLOCK)
+				join adm_costcenterdef b WITH(NOLOCK) on a.ParentCCDefaultColid=b.Costcentercolid
+				where a.costcentercolid=@linkData and a.syscolumnname=''parentid'' and b.syscolumnname like ''%code'')
+				BEGIN
+					if(@COSTCENTERID =3)
+						set @TEMPCOLUMN=''a.ParentID AS ''+ @COLUMN+'',Par.ProductCode AS ''+ @COLUMN+''Name''
+					else if(@COSTCENTERID =2)
+						set @TEMPCOLUMN=''a.ParentID AS ''+ @COLUMN+'',Par.AccountCode AS ''+ @COLUMN+''Name''	
+					else if(@COSTCENTERID >50000)
+						set @TEMPCOLUMN=''a.ParentID AS ''+ @COLUMN+'',Par.Code AS ''+ @COLUMN+''Name''		
+				END
+				ELSE
+				BEGIN
+					if(@COSTCENTERID =3)
+						set @TEMPCOLUMN=''a.ParentID AS ''+ @COLUMN+'',Par.ProductName AS ''+ @COLUMN+''Name''
+					else if(@COSTCENTERID =2)
+						set @TEMPCOLUMN=''a.ParentID AS ''+ @COLUMN+'',Par.AccountName AS ''+ @COLUMN+''Name''	
+					else if(@COSTCENTERID >50000)
+						set @TEMPCOLUMN=''a.ParentID AS ''+ @COLUMN+'',Par.Name AS ''+ @COLUMN+''Name''		
+				END
+			END
+			else if(@TEMPCOLUMN = ''ProductTypeID'')
+			begin
+				set @Join=@Join+''JOIN INV_ProductTypes PP WITH(NOLOCK) ON ''
+				if(@IsParent=1)
+					set @Join=@Join+''PA.ProductTypeID''
+				else								
+					set @Join=@Join+''A.ProductTypeID''
+				
+				set @Join=@Join+''=PP.ProductTypeID            
+				 JOIN COM_LanguageResources PT WITH(NOLOCK) ON PT.ResourceID=PP.ResourceID AND PT.LanguageID=''+ convert(NVARCHAR(10),@LangID)            
+				
+				set @TEMPCOLUMN=''PT.ResourceData AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN = ''ProductTypeID'')
+			begin
+				set @Join=@Join+''JOIN INV_ProductTypes PP WITH(NOLOCK) ON ''
+				if(@IsParent=1)
+					set @Join=@Join+''PA.ProductTypeID''
+				else								
+					set @Join=@Join+''A.ProductTypeID''
+				
+				set @Join=@Join+''=PP.ProductTypeID            
+				 JOIN COM_LanguageResources PT WITH(NOLOCK) ON PT.ResourceID=PP.ResourceID AND PT.LanguageID=''+ convert(NVARCHAR(10),@LangID)            
+				
+				set @TEMPCOLUMN=''PT.ResourceData AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN = ''uomid'')
+			begin
+				set @Join=@Join+''JOIN Com_UOM UM WITH(NOLOCK) ON ''
+				if(@IsParent=1)
+					set @Join=@Join+''PA.UOMID''
+				else								
+					set @Join=@Join+''A.UOMID''
+				
+				set @Join=@Join+''=UM.UOMID  ''
+				
+				set @TEMPCOLUMN=''UM.UnitName AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN = ''Due As On Document Date'')
+			begin			
+				delete from @cctable
+				insert into @cctable  
+				exec SPSplitString @IncludeCC,'',''  
+				set @ccWhere=''''
+				select @ccWhere=@ccWhere+'' and dcccnid''+convert(nvarchar,(a.CCID-50000))+''=''+convert(nvarchar,NodeID)
+				from @dims a join @cctable b on a.CCID=b.CCID
+				
+					
+				set @TEMPCOLUMN=''(select abs(sum(Amount+Paid)) from (SELECT AdjAmount Amount,
+				ISNULL((SELECT SUM(SQ.AdjAmount) FROM COM_Billwise SQ WITH(NOLOCK) WHERE SQ.RefDocNo=B.DocNo AND SQ.RefDocSeqNo=B.DocSeqNo ),0) Paid
+				FROM COM_Billwise B WITH(NOLOCK) WHERE AccountID=a.AccountID and DocDueDate<=''+convert(nvarchar,convert(float,@DocDate))+@ccWhere+'' and IsNewReference=1)as t)  AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN = ''Due As On Date'')
+			begin			
+				delete from @cctable
+				insert into @cctable  
+				exec SPSplitString @IncludeCC,'',''  
+				set @ccWhere=''''
+				select @ccWhere=@ccWhere+'' and dcccnid''+convert(nvarchar,(a.CCID-50000))+''=''+convert(nvarchar,NodeID)
+				from @dims a join @cctable b on a.CCID=b.CCID
+								
+				set @TEMPCOLUMN=''(select abs(sum(Amount+Paid)) from (SELECT AdjAmount Amount,
+				ISNULL((SELECT SUM(SQ.AdjAmount) FROM COM_Billwise SQ  WITH(NOLOCK) WHERE SQ.RefDocNo=B.DocNo AND SQ.RefDocSeqNo=B.DocSeqNo ),0) Paid
+				FROM COM_Billwise B WITH(NOLOCK)  WHERE AccountID=a.AccountID and DocDueDate<=''+convert(nvarchar,convert(float,getdate()))+@ccWhere+'' and IsNewReference=1)as t)  AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN = ''Balance As On Document Date'')
+			begin				
+				delete from @cctable
+				insert into @cctable  
+				exec SPSplitString @IncludeCC,'',''  
+				set @ccWhere=''''
+				select @ccWhere=@ccWhere+'' and dcccnid''+convert(nvarchar,(a.CCID-50000))+''=''+convert(nvarchar,NodeID)
+				from @dims a join @cctable b on a.CCID=b.CCID
+							
+				declare @BalDocDate float
+				if(@ccWhere<>'''')
+				BEGIN					
+					--Debit Amount	
+					set @sql=''SELECT @BalDocDate=isnull(sum(Amt),0) from (SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails AD with(nolock)
+							 JOIN Com_docCCData D with(nolock) ON D.InvDocDetailsID=AD.InvDocDetailsID
+						 where DebitAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,@DocDate))+@AccWhere+''
+						UNION ALL
+						SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails ID with(nolock)
+						JOIN Com_docCCData D1 with(nolock) ON D1.AccDocDetailsID=ID.AccDocDetailsID
+						 where DebitAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,@DocDate))+@AccWhere+'') as t ''
+					exec sp_executesql @sql,N''@BalDocDate float output'',@BalDocDate output
+					--Credit Amount	 
+					set @sql=''SELECT @BalDocDate=@BalDocDate-isnull(sum(Amt),0) from (SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails AD with(nolock)
+							 JOIN Com_docCCData D with(nolock) ON D.InvDocDetailsID=AD.InvDocDetailsID
+						 where CreditAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,@DocDate))+@AccWhere+''
+						UNION ALL
+						SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails ID with(nolock)
+						JOIN Com_docCCData D1 with(nolock) ON D1.AccDocDetailsID=ID.AccDocDetailsID
+						 where CreditAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,@DocDate))+@AccWhere+'') as t ''
+					exec sp_executesql @sql,N''@BalDocDate float output'',@BalDocDate output
+				END
+				ELSE
+				BEGIN				
+					--Debit Amount	
+					set @sql=''SELECT @BalDocDate=ISNULL((SELECT SUM(ISNULL(AMOUNT,0)) FROM ACC_DocDetails with(nolock) where DebitAccount=''+convert(nvarchar,@NodeID)
+					+'' and DocDate<=''+convert(nvarchar,convert(float,@DocDate))+@AccWhere+''),0) ''
+					--Credit Amount	 
+					set @sql=@sql+''-ISNULL((SELECT SUM(ISNULL(AMOUNT,0)) FROM ACC_DocDetails with(nolock) where CreditAccount=''+convert(nvarchar,@NodeID)
+					+'' and DocDate<=''+convert(nvarchar,convert(float,@DocDate))+@AccWhere+''),0)''
+					exec sp_executesql @sql,N''@BalDocDate float output'',@BalDocDate output
+				END
+				
+				print @sql
+				SET @TEMPCOLUMN=''CONVERT(FLOAT,''+CONVERT(NVARCHAR,round(@BalDocDate,@dec))+'')  AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN = ''Balance As On System Date'')
+			begin		
+				delete from @cctable
+				insert into @cctable  
+				exec SPSplitString @IncludeCC,'',''  
+				set @ccWhere=''''
+				select @ccWhere=@ccWhere+'' and dcccnid''+convert(nvarchar,(a.CCID-50000))+''=''+convert(nvarchar,NodeID)
+				from @dims a join @cctable b on a.CCID=b.CCID
+						
+				declare @BalSysDate float
+				if(@ccWhere<>'''')
+				BEGIN
+					--Debit Amount	
+					set @sql=''SELECT @BalSysDate=isnull(sum(Amt),0) from (SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails AD with(nolock)
+							 JOIN Com_docCCData D with(nolock) ON D.InvDocDetailsID=AD.InvDocDetailsID
+						 where DebitAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,GETDATE()))+@AccWhere+''
+						UNION ALL
+						SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails ID with(nolock)
+						JOIN Com_docCCData D1 with(nolock) ON D1.AccDocDetailsID=ID.AccDocDetailsID
+						 where DebitAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,GETDATE()))+@AccWhere+'') as t ''
+					exec sp_executesql @sql,N''@BalSysDate float output'',@BalSysDate output
+					--Credit Amount	 
+					set @sql=''SELECT @BalSysDate=@BalSysDate-isnull(sum(Amt),0) from (SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails AD with(nolock)
+							 JOIN Com_docCCData D with(nolock) ON D.InvDocDetailsID=AD.InvDocDetailsID
+						 where CreditAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,GETDATE()))+@AccWhere+''
+						UNION ALL
+						SELECT ISNULL(AMOUNT,0) Amt FROM ACC_DocDetails ID with(nolock)
+						JOIN Com_docCCData D1 with(nolock) ON D1.AccDocDetailsID=ID.AccDocDetailsID
+						 where CreditAccount=''+convert(nvarchar,@NodeID)+@ccWhere
+						+'' and DocDate<=''+convert(nvarchar,convert(float,GETDATE()))+@AccWhere+'') as t ''
+					exec sp_executesql @sql,N''@BalSysDate float output'',@BalSysDate output				
+				
+				END
+				ELSE
+				BEGIN
+					--Debit Amount	
+					set @sql=''SELECT @BalSysDate=ISNULL((SELECT SUM(ISNULL(AMOUNT,0)) FROM ACC_DocDetails with(nolock) where DebitAccount=''+convert(nvarchar,@NodeID)
+					+'' and DocDate<=''+convert(nvarchar,convert(float,GETDATE()))+@AccWhere+''),0) ''
+					--Credit Amount	 
+					set @sql=@sql+''-ISNULL((SELECT SUM(ISNULL(AMOUNT,0)) FROM ACC_DocDetails with(nolock) where CreditAccount=''+convert(nvarchar,@NodeID)
+					+'' and DocDate<=''+convert(nvarchar,convert(float,GETDATE()))+@AccWhere+''),0)''
+					exec sp_executesql @sql,N''@BalSysDate float output'',@BalSysDate output
+				END
+				SET @TEMPCOLUMN=''CONVERT(FLOAT,''+CONVERT(NVARCHAR,round(@BalSysDate,@dec))+'') AS ''+ @COLUMN
+			end	
+			ELSE IF(@TEMPCOLUMN=''Balance Credit'')
+			BEGIN				
+				SET @TEMPCOLUMN=''0 AS ''+ @COLUMN
+			END
+			ELSE IF(@TEMPCOLUMN=''Balance'')
+			BEGIN	
+				declare @Bal float
+			  SET @sql=''set @Bal=isnull((select SUM(isnull(amount,0)) from ACC_DocDetails WITH(NOLOCK)  where DocDate < ='' +convert(nvarchar,convert(float,@DocDate))+'' and debitaccount=''+convert(nvarchar,@NodeID)+''),0)
+					   -isnull((select SUM(isnull(amount,0)) from ACC_DocDetails WITH(NOLOCK)  where DocDate < ='' +convert(nvarchar,convert(float,@DocDate))+'' and creditaccount=''+convert(nvarchar,@NodeID)+''),0)''      
+			  exec sp_executesql @sql,N''@Bal float output'',@Bal output
+
+				SET @TEMPCOLUMN=''CONVERT(FLOAT,''+CONVERT(NVARCHAR,round(@Bal,@dec))+'') AS ''+ @COLUMN
+			END			
+			else if(@TEMPCOLUMN = ''AccountTypeID'')
+			begin
+				set @Join=@Join+'' JOIN ACC_AccountTypes AA WITH(NOLOCK) ON A.AccountTypeID=AA.AccountTypeID            
+						JOIN COM_LanguageResources AT WITH(NOLOCK) ON AT.ResourceID=AA.ResourceID AND AT.LanguageID=''+convert(NVARCHAR(10),@LangID)  
+				
+				set @TEMPCOLUMN=''AT.ResourceData AS ''+ @COLUMN
+			end
+			else if(@LinkFeatureID=2 and @TEMPCOLUMN=''PaymentTerms'')
+			begin
+				set @Join=@Join+'' LEFT JOIN Acc_PaymentDiscountProfile APDP WITH(NOLOCK) ON APDP.ProfileID=a.''+@TEMPCOLUMN            
+													
+				set @TEMPCOLUMN=''APDP.ProfileName AS ''+ @COLUMN
+			end
+			else if(@TEMPCOLUMN = ''CreditLimit'' OR @TEMPCOLUMN = ''DebitLimit'' 
+					OR @TEMPCOLUMN = ''CreditDays'' OR @TEMPCOLUMN = ''DebitDays''
+					OR @TEMPCOLUMN = ''CreditRemarks''OR @TEMPCOLUMN = ''DebitRemarks'' )
+			begin					
+				IF(@COSTCENTERID =2 OR (@LocWise=1 AND @COSTCENTERID=50001) 
+				OR (@DivWise=1 AND @COSTCENTERID=50002) OR (@DimWise>0 AND @COSTCENTERID=@DimWise) )
+				BEGIN
+					declare @dL NVARCHAR(MAX),@DimID INT
+					select @lOCATION=ISNULL(NodeID,0) from @dims where CCID= 50002
+					select @DIVIS=ISNULL(NodeID,0) from @dims where CCID= 50001
+					IF(@DimWise>0)
+						select @DimID=ISNULL(NodeID,0) from @dims where CCID=@DimWise
+	
+					IF(@LocWise=1 OR @DivWise=1 OR @DimWise>0)
+					BEGIN
+						SET @SQL=''SELECT @dL=''
+						
+						if(@TEMPCOLUMN = ''CreditLimit'')
+							SET @SQL=@SQL+''CreditAmount''
+						if(@TEMPCOLUMN = ''DebitLimit'')
+							SET @SQL=@SQL+''DebitAmount''
+						if(@TEMPCOLUMN = ''CreditDays'')
+							SET @SQL=@SQL+''CreditDays''
+						if(@TEMPCOLUMN = ''DebitDays'')
+							SET @SQL=@SQL+''DebitDays''
+						if(@TEMPCOLUMN = ''CreditRemarks'')
+							SET @SQL=@SQL+''CreditRemarks''
+						if(@TEMPCOLUMN = ''DebitRemarks'')
+							SET @SQL=@SQL+''DebitRemarks''
+						
+						SET @SQL=@SQL+'' FROM Acc_CreditDebitAmount WITH(NOLOCK) where''
+						IF(@COSTCENTERID =2)
+							SET @SQL=@SQL+'' AccountID=''+CONVERT(NVARCHAR,@NODEID)
+						ELSE
+							SET @SQL=@SQL+'' AccountID=''+CONVERT(NVARCHAR,@CreditAccount)
+						if(@LocWise=1)
+							SET @SQL=@SQL+'' and LocationID=''+CONVERT(NVARCHAR,@lOCATION)
+						if(@DivWise=1)
+							SET @SQL=@SQL+'' and DivisionID=''+CONVERT(NVARCHAR,@DIVIS)
+						IF(@DimWise>0)
+							SET @SQL=@SQL+'' and DimensionID=''+CONVERT(NVARCHAR,@DimID)
+					
+						EXEC SP_EXECUTESQL @SQL,N''@dL NVARCHAR(MAX) OUT'',@dL OUT
+						
+						if(@TEMPCOLUMN = ''CreditLimit'' OR @TEMPCOLUMN = ''DebitLimit'' 
+							OR @TEMPCOLUMN = ''CreditDays'' OR @TEMPCOLUMN = ''DebitDays'')
+							SET @TEMPCOLUMN=''CONVERT(FLOAT,''+isnull(@dL,0)+'') AS ''+ @COLUMN
+						ELSE if(@TEMPCOLUMN = ''CreditRemarks''OR @TEMPCOLUMN = ''DebitRemarks'' )
+							SET @TEMPCOLUMN=''''''''+isnull(@dL,'' '')+'''''' AS ''+ @COLUMN
+					END
+					ELSE
+					BEGIN					
+						set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END	
+				END
+				ELSE
+					set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+			end	
+			else if(@TEMPCOLUMN like ''%alpha%'' and (@COSTCENTERID=2 or @COSTCENTERID=65 or @COSTCENTERID=3 or @COSTCENTERID=83))
+			BEGIN
+				select @FeatureID=CCID from  @TEMPLINKTABLE WHERE ID =  @I  			
+				SELECT @FeatureTableName=TABLENAME FROM ADM_FEATURES WITH(NOLOCK)  WHERE FEATUREID =  @FeatureID
+				
+				if (@FeatureID=44)
+				BEGIN
+					if(@IsParent=1)
+					BEGIN
+						set @Join=@Join+'' left join com_lookup l''+convert(nvarchar,@I)+'' WITH(NOLOCK) on isnumeric(Pe.''+@TEMPCOLUMN+ '')=1 and l''+convert(nvarchar,@I)+''.NODEID=Pe.''+@TEMPCOLUMN
+
+						set @TEMPCOLUMN=''Pe.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',l''+convert(nvarchar,@I)+''.Name ''+ @COLUMN+''Name''	
+					END	
+					ELSE
+					BEGIN
+						set @Join=@Join+'' left join com_lookup l''+convert(nvarchar,@I)+'' WITH(NOLOCK) on isnumeric(e.''+@TEMPCOLUMN+ '')=1 and l''+convert(nvarchar,@I)+''.NODEID=e.''+@TEMPCOLUMN
+
+						set @TEMPCOLUMN=''e.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',l''+convert(nvarchar,@I)+''.Name ''+ @COLUMN+''Name''
+					END
+				END
+				ELSE if(@FeatureID>50000)
+				begin
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=e.''+@TEMPCOLUMN
+					
+					set @TEMPCOLUMN=''e.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',C''+CONVERT(nvarchar,@I)+''.Name''+ '' as ''+@COLUMN+''Name''
+				
+				end
+				ELSE if(@FeatureID=2)
+				begin
+					set @Join=@Join+'' left join acc_Accounts C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.AccountID=e.''+@TEMPCOLUMN
+					
+					set @TEMPCOLUMN=''e.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',C''+CONVERT(nvarchar,@I)+''.AccountName''+ '' as ''+@COLUMN+''Name''				
+				end
+				ELSE
+				BEGIN
+					if(@IsParent=1)
+						set @TEMPCOLUMN=''Pe.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN	
+					ELSE
+						set @TEMPCOLUMN=''e.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+				END
+			END	
+			Else If (@costcenterId=50051 and (select COUNT(*) from ADM_CostCenterDef where CostcenterId=@costcenterId and CostCenterColID=@linkData and ColumnDatatype =''DATE'')>0)
+			Begin
+			 if(@IsParent=1)
+				set @TEMPCOLUMN=''pa.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+			ELSE 
+				set @TEMPCOLUMN=''Convert(Datetime,a.''+@TEMPCOLUMN+ '') AS ''+ @COLUMN
+			End
+			Else If (@costcenterId=50051 and (@TEMPCOLUMN=''BasicMonthly'' OR @TEMPCOLUMN=''NetSalary'' OR @TEMPCOLUMN=''AnnualCTC'' OR @TEMPCOLUMN LIKE''Earning%'' OR @TEMPCOLUMN LIKE''Deduction%''))
+			BEGIN
+				DECLARE @TEMPI INT
+				SET @TEMPI=(SELECT TOP 1 ID FROM @TEMPLINKTABLE WHERE SYSCOLUMNNAME IN(''BasicMonthly'',''NetSalary'',''AnnualCTC'') OR SYSCOLUMNNAME LIKE''Earning%'' OR SYSCOLUMNNAME LIKE''Deduction%'' ORDER BY ID ASC)
+
+				IF(@Join NOT LIKE''%Pay_EmpPay%'')
+				BEGIN
+					set @Join=@Join+'' left join Pay_EmpPay C''+CONVERT(nvarchar,@TEMPI)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@TEMPI)+''.EmployeeID''
+					set @Join=@Join+''=a.NodeID AND C''+CONVERT(nvarchar,@TEMPI)+''.SeqNo IN (SELECT TOP 1 SeqNo FROM PAY_EMPPAY with(nolock) WHERE EmployeeID=C.NodeID ORDER BY EffectFrom DESC)''
+				END
+
+				set @TEMPCOLUMN=''c''+CONVERT(nvarchar,@TEMPI)+''.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+			END			
+			else 
+			BEGIN 
+				select @FeatureID=FCCID from  @TEMPLINKTABLE WHERE ID =  @I 
+				
+				IF @COSTCENTERID=61 AND @TEMPCOLUMN=''Year''
+					set @TEMPCOLUMN=''a.StartYear,a.ENDYear,a.StartYear AS ''+ @COLUMN
+				ELSE if(@FeatureID=2 and (@TEMPCOLUMN like ''%account%'' or @TEMPCOLUMN like ''%alpha%''))
+				BEGIN
+					set @Join=@Join+'' LEFT JOIN ACC_Accounts a''+convert(nvarchar,@I)+'' WITH(NOLOCK) ON a''+convert(nvarchar,@I)+''.AccountID=a.''+@TEMPCOLUMN            
+														
+					set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',a''+convert(nvarchar,@I)+''.AccountName ''+'' AS ''+ @COLUMN+''Name,a''+convert(nvarchar,@I)+''.AccountCode ''+ '' AS ''+ @COLUMN+''Code ''
+				END			
+				ELSE
+				BEGIN
+					if exists(select CCID from  @TEMPLINKTABLE WHERE ID =  @I and CCID=44)
+					BEGIN
+						if(@IsParent=1)
+						BEGIN
+							set @Join=@Join+'' left join com_lookup l''+convert(nvarchar,@I)+'' WITH(NOLOCK) on isnumeric(Pa.''+@TEMPCOLUMN+ '')=1 and l''+convert(nvarchar,@I)+''.NODEID=Pa.''+@TEMPCOLUMN
+
+							set @TEMPCOLUMN=''Pa.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',l''+convert(nvarchar,@I)+''.Name ''+ @COLUMN+''Name''	
+						END	
+						ELSE
+						BEGIN
+							set @Join=@Join+'' left join com_lookup l''+convert(nvarchar,@I)+'' WITH(NOLOCK) on isnumeric(a.''+@TEMPCOLUMN+ '')=1 and l''+convert(nvarchar,@I)+''.NODEID=a.''+@TEMPCOLUMN
+
+							set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN+'',l''+convert(nvarchar,@I)+''.Name ''+ @COLUMN+''Name''
+						END
+					END
+					ELSE
+					BEGIN
+						if(@IsParent=1)
+							set @TEMPCOLUMN=''pa.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+						ELSE
+							set @TEMPCOLUMN=''a.''+@TEMPCOLUMN+ '' AS ''+ @COLUMN
+					END		
+				END	
+			END
+				
+		end	
+		else if(@COLUMN like ''ContactID'')
+		begin
+			if(@COSTCENTERID=2)
+			BEGIN
+				set @Join=@Join+'' left join com_contacts con WITH(NOLOCK) on con.FeaturePK=a.AccountID and con.FeatureID=2 and con.AddressTypeID=1 ''
+				set @TEMPCOLUMN=''	con.ContactID AS ''+ @COLUMN+'' ,con.FirstName''+ '' as ''+@COLUMN+''Name''
+			END	
+				
+		END
+		else if(@COLUMN like ''%CCNID%'')
+		begin
+				select @FeatureID=CCID from  @TEMPLINKTABLE WHERE ID =  @I  			
+				SELECT @FeatureTableName=TABLENAME FROM ADM_FEATURES WITH(NOLOCK)  WHERE FEATUREID =  @FeatureID
+				if(@FeatureID=50006 and @COSTCENTERID=3)
+				begin
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=a.CategoryID''
+					
+					set @TEMPCOLUMN=''a.CategoryID AS ''+ @COLUMN+'' ,C''+CONVERT(nvarchar,@I)+''.IsGroup''+ '' as ''+@COLUMN+''Group,C''+CONVERT(nvarchar,@I)+''.Name''+ '' as ''+@COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code''+ '' as ''+@COLUMN+''Code,C''+CONVERT(nvarchar,@I)+''.lft''+ '' as ''+@COLUMN+''lft,C''+CONVERT(nvarchar,@I)+''.rgt''+ '' as ''+@COLUMN+''rgt''
+				
+				end
+				else if(@COSTCENTERID=50051 and @FeatureID=50068)
+				begin
+					set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=a.Ibank''
+
+					set @TEMPCOLUMN=''a.Ibank AS ''+ @COLUMN+'' ,C''+CONVERT(nvarchar,@I)+''.IsGroup''+ '' as ''+@COLUMN+''Group,C''+CONVERT(nvarchar,@I)+''.Name''+ '' as ''+@COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code''+ '' as ''+@COLUMN+''Code,C''+CONVERT(nvarchar,@I)+''.lft''+ '' as ''+@COLUMN+''lft,C''+CONVERT(nvarchar,@I)+''.rgt''+ '' as ''+@COLUMN+''rgt''
+				end
+				else
+				begin
+					select @IsParent=isnull(filterinuse,1),@dependancy=dependancy from @TEMPLINKTABLE where ID=@I
+					
+					if(@IsParent=0)
+					BEGIN
+						set @CID=0
+						if(@dependancy=5)
+						BEGIN
+							IF EXISTS (SELECT 1 FROM COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.CostCenterID=@FeatureID
+								and  DCCM.ParentCostCenterID=@COSTCENTERID and DCCM.ParentNodeID=@NODEID and IsDefault = 1)
+							BEGIN
+							    SELECT @CID=isnull(max(NodeID),0) FROM COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.CostCenterID=@FeatureID
+								and  DCCM.ParentCostCenterID=@COSTCENTERID and DCCM.ParentNodeID=@NODEID and IsDefault = 1
+							END
+							ELSE IF (SELECT Count(1) FROM  COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.CostCenterID=@FeatureID
+							         and  DCCM.ParentCostCenterID=@COSTCENTERID and DCCM.ParentNodeID=@NODEID)= 1
+							BEGIN
+							select @CID=isnull(max(NodeID),0) from COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.CostCenterID=@FeatureID
+							    and  DCCM.ParentCostCenterID=@COSTCENTERID and DCCM.ParentNodeID=@NODEID
+							END
+						END
+						ELSE
+						BEGIN
+							IF EXISTS (select 1 from COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.ParentCostCenterID=@FeatureID
+							and  DCCM.CostCenterID=@COSTCENTERID and DCCM.NodeID=@NODEID and IsDefault = 1)
+							BEGIN
+								select @CID=isnull(max(ParentNodeID),0) from COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.ParentCostCenterID=@FeatureID
+							    and  DCCM.CostCenterID=@COSTCENTERID and DCCM.NodeID=@NODEID and IsDefault = 1
+							END
+							ELSE IF (select count(1) from COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.ParentCostCenterID=@FeatureID
+							and  DCCM.CostCenterID=@COSTCENTERID and DCCM.NodeID=@NODEID)= 1
+							BEGIN
+								select @CID=isnull(max(ParentNodeID),0),@CurrencyID=COUNT(ParentNodeID) from COM_CostCenterCostCenterMap DCCM with(nolock) where DCCM.ParentCostCenterID=@FeatureID
+								and  DCCM.CostCenterID=@COSTCENTERID and DCCM.NodeID=@NODEID
+							END
+						END
+                        if(@CID>0)
+                        BEGIN
+							set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=''+convert(nvarchar,@CID)	
+							set @TEMPCOLUMN= convert(nvarchar,@CID)+ '' AS ''+ @COLUMN+'' ,C''+CONVERT(nvarchar,@I)+''.IsGroup''+ '' as ''+@COLUMN+''Group,C''+CONVERT(nvarchar,@I)+''.Name''+ '' as ''+@COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code''+ '' as ''+@COLUMN+''Code,C''+CONVERT(nvarchar,@I)+''.lft''+ '' as ''+@COLUMN+''lft,C''+CONVERT(nvarchar,@I)+''.rgt''+ '' as ''+@COLUMN+''rgt''
+						END
+						ELSE
+						BEGIN
+							set @TEMPCOLUMN= ''0 AS ''+ @COLUMN
+						END	
+					END
+					ELSE
+					BEGIN
+						IF(@LinkFeatureID=110)
+						BEGIN
+							set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=addr.''+REPLACE(@COLUMN,''DCCCNID'',''CCNID'')						
+							set @TEMPCOLUMN=''addr.''+REPLACE(@COLUMN,''DCCCNID'',''CCNID'')+ '' AS ''+ @COLUMN+'' ,C''+CONVERT(nvarchar,@I)+''.IsGroup''+ '' as ''+@COLUMN+''Group,C''+CONVERT(nvarchar,@I)+''.Name''+ '' as ''+@COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code''+ '' as ''+@COLUMN+''Code,C''+CONVERT(nvarchar,@I)+''.lft''+ '' as ''+@COLUMN+''lft,C''+CONVERT(nvarchar,@I)+''.rgt''+ '' as ''+@COLUMN+''rgt''
+						END
+						ELSE
+						BEGIN
+							set @CID=0
+					
+							if(@isHist=1)
+								select @CID=HistoryNodeID from COM_HistoryDetails with(nolock)
+								where Costcenterid=@costcenteriD and NodeID=@NODEID and HistoryCCID=@FeatureID
+								and fromdate<=@DocDate and (todate is null or todate>=@DocDate)
+								order by fromdate
+							
+							if(@CID>0)
+							BEGIN
+								set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=''+convert(nvarchar(max),@CID)
+								set @TEMPCOLUMN=convert(nvarchar(max),@CID)+ '' AS ''+ @COLUMN
+							END	
+							ELSE
+							BEGIN
+								set @Join=@Join+'' left join ''+@FeatureTableName +'' C''+CONVERT(nvarchar,@I)+'' WITH(NOLOCK) on ''+'' C''+CONVERT(nvarchar,@I)+''.NODEID=c.''+REPLACE(@COLUMN,''DCCCNID'',''CCNID'')						
+								set @TEMPCOLUMN=''c.''+REPLACE(@COLUMN,''DCCCNID'',''CCNID'')+ '' AS ''+ @COLUMN
+							END	
+							set @TEMPCOLUMN=@TEMPCOLUMN+'' ,C''+CONVERT(nvarchar,@I)+''.IsGroup''+ '' as ''+@COLUMN+''Group,C''+CONVERT(nvarchar,@I)+''.Name''+ '' as ''+@COLUMN+''Name,C''+CONVERT(nvarchar,@I)+''.Code''+ '' as ''+@COLUMN+''Code,C''+CONVERT(nvarchar,@I)+''.lft''+ '' as ''+@COLUMN+''lft,C''+CONVERT(nvarchar,@I)+''.rgt''+ '' as ''+@COLUMN+''rgt''
+						END
+					END	
+				end
+		end
+		
+		IF (@I = 1)
+			SET @COLUMNS  = @TEMPCOLUMN 
+		ELSE IF (@I > 1)
+			SET @COLUMNS   =  @COLUMNS + '' , '' + @TEMPCOLUMN 
+	SET @I = @I + 1 
+ END  
+
+ if(@COLUMNS is not null and @COLUMNS<>'''')
+ begin
+	SET @QUERY = '' SELECT ''+ ISNULL(@COLUMNS, ''*'') 
+	if(@COSTCENTERID=2)
+	begin
+		set @QUERY=@QUERY+ '',a.CreditDays,a.CrOptionID,a.DebitDays,a.DrOptionID ''
+		
+		if exists (select value from adm_globalpreferences with(nolock) where name=''TCSVersion'' and  value<>'''')
+        and exists (select CostCenterColID from ADM_CostCenterDef with(nolock) where CostCenterColID=@COSTCENTERCOlID and  SysColumnName=''DebitAccount'')
+			EXEC spDOC_GetTCSData @DOCUMENTID,@NODEID,@DocDate,@ccxml,@QUERY OUTPUT
+
+        if exists (select value from adm_globalpreferences with(nolock) where name=''TDSVersion'' and  value<>'''')
+        and exists (select CostCenterColID from ADM_CostCenterDef with(nolock) where CostCenterColID=@COSTCENTERCOlID and  SysColumnName=''CreditAccount'')
+			EXEC spDOC_GetTDSData @DOCUMENTID,@NODEID,@DocDate,@ccxml,@QUERY OUTPUT
+	end
+	
+	set @QUERY=@QUERY+'' FROM ''+ @TableName +'' a with(NOLOCK)''
+	
+	if(@COSTCENTERID=2)
+		set @QUERY=@QUERY+ '' join ACC_AccountsExtended e WITH(NOLOCK)  on a.AccountID=e.AccountID
+					left	join COM_CCCCData c WITH(NOLOCK) on c.NodeID =a.AccountID and  c.CostCenterID=2''
+	else if(@COSTCENTERID=3)
+	BEGIN
+		set @QUERY=@QUERY+ '' join INV_ProductExtended e WITH(NOLOCK)  on a.ProductID=e.ProductID
+						join COM_CCCCData c WITH(NOLOCK) on c.NodeID =a.ProductID and  c.CostCenterID=3''
+		if exists(select IsParent from @TEMPLINKTABLE where IsParent=1)
+			set @QUERY=@QUERY+ '' LEFT join INV_Product pa WITH(NOLOCK)  on a.ParentID=pa.ProductID
+						LEFT join INV_ProductExtended pe WITH(NOLOCK)  on pa.ProductID=pe.ProductID
+						LEFT join COM_CCCCData pc WITH(NOLOCK) on pc.NodeID =pa.ProductID and  pc.CostCenterID=3''
+						
+    END						
+	else if(@COSTCENTERID=83)
+		set @QUERY=@QUERY+ '' join CRM_CustomerExtended e WITH(NOLOCK)  on a.CustomerID=e.CustomerID
+						  join COM_CCCCData c WITH(NOLOCK) on c.NodeID =a.CustomerID and  c.CostCenterID=83''
+	else if(@COSTCENTERID=65)
+		set @QUERY=@QUERY+ '' join COM_ContactsExtended e WITH(NOLOCK)  on e.ContactID =a.ContactID join COM_CCCCData c WITH(NOLOCK)  on c.NodeID =a.ContactID and  c.CostCenterID=65''
+	else if(@COSTCENTERID<>61)
+		set @QUERY=@QUERY+ '' join COM_CCCCData c WITH(NOLOCK)  on c.NodeID =a.NODEID and  c.CostCenterID=''+CONVERT(NVARCHAR(50),@COSTCENTERID)
+	print @QUERY
+	if(@DOCUMENTID=73)
+	BEGIN
+		set @QUERY=@QUERY+ '' left join COM_Address AS addr WITH(NOLOCK) on addr.addresstypeid=1 and addr.FEATUREID=''+CONVERT(NVARCHAR,@COSTCENTERID)+'' AND addr.FEATUREPK=''+CONVERT(NVARCHAR,@NODEID)
+		set @QUERY=@QUERY+ '' left join COM_Address AS bill WITH(NOLOCK) on bill.addresstypeid=2 and bill.FEATUREID=''+CONVERT(NVARCHAR,@COSTCENTERID)+'' AND bill.FEATUREPK=''+CONVERT(NVARCHAR,@NODEID)
+		set @QUERY=@QUERY+ '' left join COM_Address AS ship WITH(NOLOCK) on ship.addresstypeid=3 and ship.FEATUREID=''+CONVERT(NVARCHAR,@COSTCENTERID)+'' AND ship.FEATUREPK=''+CONVERT(NVARCHAR,@NODEID)
+	END
+	else if(@COSTCENTERID<>61 and @COSTCENTERID<>3)
+	begin
+		set @QUERY=@QUERY+ '' left join COM_Address AS addr WITH(NOLOCK)  on addr.FEATUREID=''+CONVERT(NVARCHAR,@COSTCENTERID)+'' AND addr.FEATUREPK=''+CONVERT(NVARCHAR,@NODEID)
+		set @QUERY=@QUERY+ '' left join COM_Contacts AS contact WITH(NOLOCK)  on contact.FEATUREID=''+CONVERT(NVARCHAR,@COSTCENTERID)+'' AND contact.FEATUREPK=''+CONVERT(NVARCHAR,@NODEID) +'' and contact.AddressTypeID=1''
+	end
+	
+	set @QUERY=@QUERY+'' ''+@Join+'' WHERE a.''+ @ID +'' = '' + CONVERT(NVARCHAR(50),@NODEID)
+	
+	if(@COSTCENTERID not in (61,3,73))
+		set @QUERY=@QUERY+'' order by addr.AddressTypeID ''
+ end
+ else
+ begin
+	if(@COSTCENTERID=2)
+		set @QUERY=''select CreditDays,CrOptionID,DebitDays,DrOptionID  FROM acc_accounts a with(NOLOCK) WHERE a.accountid = '' + CONVERT(NVARCHAR(50),@NODEID)
+	else
+		set @QUERY=''select 1 where 1=2''--NOT to return any row
+ end
+ print @QUERY
+EXEC sp_executesql @QUERY
+
+  	declare @DocumentType int,@isinventory bit,@Costcenters nvarchar(max),@II int,@CCNT int,@isinvexists bit
+	select @DocumentType=DocumentType,@isinventory=isinventory from adm_documenttypes WITH(NOLOCK) where costcenterid=@DOCUMENTID
+
+	if(@COSTCENTERID>50000)
+	BEGIN
+		set @CurrencyID=null
+		set @QUERY=''SELECT @CurrencyID=CurrencyID FROM ''+@TableName+'' WITH(NOLOCK) WHERE NodeID=''+convert(nvarchar,@NODEID)
+		exec sp_executesql @QUERY,N''@CurrencyID INT OUTPUT'',@CurrencyID output
+		
+		IF @CurrencyID IS NOT NULL
+		BEGIN
+			set @lOCATION=1
+			set @FeatureID=0
+			select @FeatureID=isnull(value,0) from ADM_GlobalPreferences WITH(NOLOCK) 
+			where Name=''DimensionwiseCurrency'' and ISNUMERIC(value)=1 and CONVERT(INT,value)>50000
+			if(@FeatureID>0)
+				select @lOCATION=NodeID from @dims where CCID=@FeatureID
+			
+			SELECT @CurrencyID CurrencyID
+			IF (exists(select PrefValue from [COM_DocumentPreferences] WITH(NOLOCK) where CostCenterID=@DOCUMENTID and PrefName=''Donotallowifnoexchangeratedefinedfordocumentdate'' and  ISNULL(PrefValue,''False'')=''True'')
+				and exists(select Value from [ADM_GlobalPreferences] WITH(NOLOCK) where Name=''Donotallowifnoexchangeratedefinedfortransactiondate'' and  ISNULL(Value,''False'')=''True''))
+				EXEC [spDoc_GetCurrencyExchangeRate] @CurrencyID,@DocDate,@lOCATION,1,@LangID
+			ELSE
+				EXEC [spDoc_GetCurrencyExchangeRate] @CurrencyID,@DocDate,@lOCATION,0,@LangID
+			
+		END
+		else
+		begin
+			select 1 CurrencyID where 1=2
+			select 1 Rate where 1=2
+		end
+		
+		
+		if(@isinventory=1 and exists(select prefvalue from [com_documentpreferences] WITH(NOLOCK) where costcenterid=@DOCUMENTID and prefname=''defprod'' and prefvalue=@COSTCENTERID))
+		begin
+			if(@COSTCENTERID =50006)
+				set @QUERY=''if(isnull((select count(a.ProductID) from INV_Product a WITH(NOLOCK)    
+				WHERE a.IsGroup=0  AND  CategoryID=''+convert(nvarchar,@NODEID)+'' and  (a.StatusID<>32) ),0)=1)  
+				select a.ProductID,a.ProductCode,a.ProductName from INV_Product a WITH(NOLOCK)    
+				WHERE a.IsGroup=0  AND   CategoryID=''+convert(nvarchar,@NODEID)+'' and (a.StatusID<>32) '' 
+			else  if(@COSTCENTERID =50004)
+				set @QUERY=''if(isnull((select count(a.ProductID) from INV_Product a WITH(NOLOCK)    
+				WHERE a.IsGroup=0  AND  DepartmentID=''+convert(nvarchar,@NODEID)+'' and  (a.StatusID<>32) ),0)=1)  
+				select a.ProductID,a.ProductCode,a.ProductName from INV_Product a WITH(NOLOCK)    
+				WHERE a.IsGroup=0  AND   DepartmentID=''+convert(nvarchar,@NODEID)+'' and (a.StatusID<>32) '' 
+			else
+				set @QUERY=''if(isnull((select count(a.ProductID) from INV_Product a WITH(NOLOCK)  
+				WHERE a.IsGroup=0  AND 
+				a.ProductID IN (select NodeID from COM_CCCCData where CostCenterID=3 and (CCNID''+convert(nvarchar,(@COSTCENTERID-50000))+''=''+convert(nvarchar,@NODEID)+'')) 
+				and  (a.StatusID<>32) ),0)=1)
+				select a.ProductID,a.ProductCode,a.ProductName from INV_Product a WITH(NOLOCK)  
+				WHERE a.IsGroup=0  AND 
+				a.ProductID IN (select NodeID from COM_CCCCData where CostCenterID=3 and (CCNID''+convert(nvarchar,(@COSTCENTERID-50000))+''=''+convert(nvarchar,@NODEID)+'')) 
+				and  (a.StatusID<>32) ''
+			
+			exec(@QUERY)
+		END
+	END
+	ELSE
+		SELECT * FROM COM_Address WITH(NOLOCK) 
+		WHERE FEATUREID = 2 AND FEATUREPK =@NODEID  
+
+--select * from COM_ADDRESS 
+--WHERE FEATUREID=50002 AND FEATUREPK=@NODEID  
+ 
+   if(@COSTCENTERID =2)
+	BEGIN
+		set @CurrencyID=null
+		SELECT @CurrencyID=Currency FROM ACC_Accounts WITH(NOLOCK) WHERE AccountID=@NODEID
+		
+		IF @CurrencyID IS NOT NULL
+		BEGIN
+			set @lOCATION=1
+			set @FeatureID=0
+			select @FeatureID=isnull(value,0) from ADM_GlobalPreferences WITH(NOLOCK) 
+			where Name=''DimensionwiseCurrency'' and ISNUMERIC(value)=1 and CONVERT(INT,value)>50000
+			if(@FeatureID>0)
+				select @lOCATION=NodeID from @dims where CCID=@FeatureID
+			
+			SELECT @CurrencyID CurrencyID
+			IF (exists(select PrefValue from [COM_DocumentPreferences] WITH(NOLOCK) where CostCenterID=@DOCUMENTID and PrefName=''Donotallowifnoexchangeratedefinedfordocumentdate'' and  ISNULL(PrefValue,''False'')=''True'')
+				and exists(select Value from [ADM_GlobalPreferences] WITH(NOLOCK) where Name=''Donotallowifnoexchangeratedefinedfortransactiondate'' and  ISNULL(Value,''False'')=''True''))
+				EXEC [spDoc_GetCurrencyExchangeRate] @CurrencyID,@DocDate,@lOCATION,1,@LangID
+			ELSE
+				EXEC [spDoc_GetCurrencyExchangeRate] @CurrencyID,@DocDate,@lOCATION,0,@LangID
+			
+		END
+		else
+		begin
+			select 1 CurrencyID where 1=2
+			select 1 Rate where 1=2
+		end
+		select * from ACC_ChequeBooks WITH(NOLOCK)  
+		where BankAccountID=@NODEID and (Status=3 or (Status=1 and convert(INT,CurrentNo)<=convert(INT,EndNo)))
+		
+		SELECT * FROM  COM_Files WITH(NOLOCK) 
+		WHERE FeatureID=2 and  FeaturePK=@NODEID
+
+	end
+	
+	if((@isinventory=1 and @COSTCENTERID =3) or (@isinventory=0 and @COSTCENTERID =2))
+	begin
+		declare @LastValue TABLE(ID INT IDENTITY(1,1),SYSCOLUMNNAME NVARCHAR(100),COLUMNxml NVARCHAR(max),LinkData INT,UserColumnType NVARCHAR(max))
+		
+		
+		INSERT INTO @LastValue 
+		SELECT C.SYSCOLUMNNAME,lastvalueVouchers,LinkData,C.UserColumnType
+		FROM ADM_COSTCENTERDEF C WITH(NOLOCK) 		  
+		WHERE C.CostCenterID = @DOCUMENTID and LocalReference=79 and LinkData in (26585,53529,53530,53589,54306,54307) 
+		and lastvalueVouchers is not null and lastvalueVouchers like ''%XML%'' 
+		and C.SYSCOLUMNNAME not like ''dcCalcNum%'' and C.SYSCOLUMNNAME not like ''dcCurrID%'' and C.SYSCOLUMNNAME not like ''dcExchRT%''
+		
+		SELECT @COLUMNCNT = COUNT(ID)  FROM @LastValue
+		SET @I = 0
+		WHILE (@I<@COLUMNCNT)
+		BEGIN 
+			set @I=@I+1
+			SELECT @COLUMN = SYSCOLUMNNAME,@xml = COLUMNxml,@LinkData=LinkData,@UserColumnType=UserColumnType FROM @LastValue WHERE ID =  @I  			
+			
+			Declare @includeProductWhere bit
+			declare @LastValueColumns TABLE(ID INT IDENTITY(1,1),SYSCOLUMNNAME NVARCHAR(100),CCID int)
+			delete from @LastValueColumns
+			
+			insert into @LastValueColumns
+			SELECT X.value(''@SysColumnName'',''nvarchar(100)''),X.value(''@CostCenterID'',''int'')  
+			from @XML.nodes(''/XML/Row'') as Data(X) 
+			where X.value(''@CostCenterID'',''int'') in(select costcenterid from adm_documenttypes WITH(NOLOCK) where isinventory=1)
+			
+			set @Costcenters='''' 
+			set @Where='''' 
+			if(@LinkData=53530 or @LinkData=53589)
+				set @includeProductWhere=0
+			else
+				set @includeProductWhere=1
+				
+			set @QUERY=''declare @val nvarchar(max) select @val=case''
+			if(@UserColumnType=''Numeric'')
+
+			set @QUERY=''declare @val float select @val=case''
+
+			if(@LinkData=53530)	
+			set @QUERY=''declare @val FLOAT select @val=sum(val) from (select case''
+			
+			SELECT @II =min(ID) ,@CCNT = max(ID)  FROM @LastValueColumns			
+			WHILE (@II<=@CCNT)
+			BEGIN 
+				select @TEMPCOLUMN=SYSCOLUMNNAME,@FeatureID=CCID from @LastValueColumns where ID=@II
+				if(@TEMPCOLUMN like ''dcccnid%'' or @TEMPCOLUMN =''ContactID'')
+				BEGIN
+					
+					select @CID=ColumnCostcenterid from adm_costcenterdef WITH(NOLOCK) 
+					where SYSCOLUMNNAME=@TEMPCOLUMN and costcenterid=@FeatureID
+										
+					set @Where=@Where+'' and ''+@TEMPCOLUMN+''=''+convert(nvarchar,isnull((select TOP 1 NodeID from @dims where CCID= @CID),0))
+					
+				END
+				ELSE if(@TEMPCOLUMN =''DebitAccount'' or @TEMPCOLUMN =''CreditAccount'')
+				BEGIN
+					if(@LinkData=53589 and @UserColumnType =''LISTBOX'')	 -- 152217 Ticket Id -- start
+					Begin
+						set @QUERY=@QUERY+'' when costcenterid=''+convert(nvarchar,@FeatureID)+'' then '' +@TEMPCOLUMN
+						set @Costcenters=@Costcenters+convert(nvarchar,@FeatureID)+'',''
+					End
+					else --- end
+						if((@TEMPCOLUMN =''CreditAccount'' and (@DocumentType=1 or @DocumentType=27 or @DocumentType=26 or @DocumentType=25 or @DocumentType=2  or @DocumentType=34 or @DocumentType=6 or @DocumentType=3 or @DocumentType=4 or @DocumentType=13))
+						or (@TEMPCOLUMN =''DebitAccount'' and not (@DocumentType=1 or @DocumentType=27 or @DocumentType=26 or @DocumentType=25 or @DocumentType=2  or @DocumentType=34 or @DocumentType=6 or @DocumentType=3 or @DocumentType=4 or @DocumentType=13)) )  
+							set @Where=@Where+'' and  ''+@TEMPCOLUMN+''=''+convert(nvarchar,@CreditAccount)
+				END
+				ELSE if(@TEMPCOLUMN =''ProductID'')
+				BEGIN
+					set @includeProductWhere=1
+				END
+				ELSE
+				BEGIN
+					 set @QUERY=@QUERY+'' when costcenterid=''+convert(nvarchar,@FeatureID)+'' then ''
+					 if(@LinkData=54306)
+					 BEGIN
+					 	 if(@TEMPCOLUMN in (''BillDate'',''DocDate'',''DueDate''))
+							set @QUERY=@QUERY+''convert(nvarchar,convert(datetime,min(''+@TEMPCOLUMN+'')))''
+						 else
+							set @QUERY=@QUERY+''min(''+@TEMPCOLUMN+'')''
+
+					 END
+					 ELSE  if(@LinkData=54307)
+					 BEGIN
+							if(@TEMPCOLUMN in (''BillDate'',''DocDate'',''DueDate''))
+							set @QUERY=@QUERY+''convert(nvarchar,convert(datetime,max(''+@TEMPCOLUMN+'')))''
+						 else
+							set @QUERY=@QUERY+''max(''+@TEMPCOLUMN+'')''
+					 END
+					 ELSE
+					 BEGIN
+						
+						if(@TEMPCOLUMN in (''CurrencyID''))
+							set @QUERY=@QUERY+''(select Name from COM_Currency tmp WITH(NOLOCK) where tmp.CurrencyID=a.CurrencyID)''
+						 else if(@TEMPCOLUMN in (''BillDate'',''DocDate'',''DueDate''))
+							set @QUERY=@QUERY+''convert(nvarchar,convert(datetime,''+@TEMPCOLUMN+''))''
+						 else
+							set @QUERY=@QUERY+@TEMPCOLUMN 	
+					 END	
+					 set @Costcenters=@Costcenters+convert(nvarchar,@FeatureID)+'',''
+				END
+				set @II=@II+1			
+			 end
+			 
+			
+			if exists(select  ID FROM @LastValueColumns where SYSCOLUMNNAME not in(''ProductID'',''ContactID'') and SYSCOLUMNNAME not like ''dcccnid%'')
+			BEGIN
+				set @isinvexists=1
+				
+				set @QUERY=@QUERY+'' end ''
+				if(@LinkData=53530)			
+					set @QUERY=@QUERY+'' as val''
+				set @QUERY=@QUERY+'' from INV_DocDetails a WITH(NOLOCK) 
+				join COM_DocNumData b WITH(NOLOCK) on a.invdocdetailsid=b.invdocdetailsid 
+				join COM_DocCCData c WITH(NOLOCK) on a.invdocdetailsid=c.invdocdetailsid 
+				join COM_DocTextData d WITH(NOLOCK) on a.invdocdetailsid=d.invdocdetailsid''	
+				 
+				set @QUERY=@QUERY+	'' where DocDate<=''+convert(nvarchar,CONVERT(float,@DocDate))+'' and statusid=369 and CostCenterID in (''+substring(@Costcenters,0,len(@Costcenters))+'')''
+				if(@includeProductWhere=1)
+					set @QUERY=@QUERY+'' and ProductID=''+convert(nvarchar,@NODEID)
+				if(@CreditAccount <>0 and (@LinkData=26585 or @LinkData=54306 or @LinkData=54307))
+				begin
+					if(@DocumentType=1 or @DocumentType=27 or @DocumentType=26 or @DocumentType=25 or @DocumentType=2  or @DocumentType=34 or @DocumentType=6 or @DocumentType=3 or @DocumentType=4 or @DocumentType=13)    
+						set @QUERY=@QUERY+'' and  CreditAccount=''+convert(nvarchar,@CreditAccount)
+					else
+						set @QUERY=@QUERY+'' and DebitAccount=''+convert(nvarchar,@CreditAccount)
+				end				
+			
+				set @QUERY=@QUERY+@Where
+			END
+			ELSE
+				set @isinvexists=0
+			
+			
+			
+			if(@LinkData=53530)	
+			BEGIN		
+				Declare @JVCC nvarchar(max)
+				delete from @LastValueColumns
+				insert into @LastValueColumns
+				SELECT X.value(''@SysColumnName'',''nvarchar(100)''),X.value(''@CostCenterID'',''int'')  
+				from @XML.nodes(''/XML/Row'') as Data(X) 
+				where X.value(''@CostCenterID'',''int'') in(select costcenterid from adm_documenttypes WITH(NOLOCK)  where isinventory=0)
+				set @Costcenters='''' 
+				set @JVCC='''' 
+				if exists(select SYSCOLUMNNAME from @LastValueColumns)
+				BEGIN
+					if(@isinvexists=1)
+						set @QUERY=@QUERY+'' UNIOn ALL select case	''
+						
+					SELECT @II =min(ID) ,@CCNT = max(ID)  FROM @LastValueColumns			
+					WHILE (@II<=@CCNT)
+					BEGIN 
+						select @TEMPCOLUMN=SYSCOLUMNNAME,@FeatureID=CCID from @LastValueColumns where ID=@II
+						if(@TEMPCOLUMN like ''dcccnid%'' or @TEMPCOLUMN =''ContactID'')
+						BEGIN
+							
+							select @CID=ColumnCostcenterid from adm_costcenterdef WITH(NOLOCK) 
+							where SYSCOLUMNNAME=@TEMPCOLUMN and costcenterid=@FeatureID
+												
+							set @Where=@Where+'' and ''+@TEMPCOLUMN+''=''+convert(nvarchar,isnull((select TOP 1 NodeID from @dims where CCID= @CID),0))
+							
+						END
+						ELSE
+						BEGIN
+							 set @QUERY=@QUERY+'' when costcenterid=''+convert(nvarchar,@FeatureID)+'' then ''
+							 if(@TEMPCOLUMN in (''DebitAmount'',''CreditAmount''))
+							 BEGIN
+						 		set @QUERY=@QUERY+'' AMOUNT ''
+						 		set @JVCC=@JVCC+convert(nvarchar,@FeatureID)+'',''
+							 END	
+							 else
+							 BEGIN
+								set @QUERY=@QUERY+@TEMPCOLUMN 	
+								set @Costcenters=@Costcenters+convert(nvarchar,@FeatureID)+'',''
+							 END
+						END
+							 	
+						set @II=@II+1	
+					END
+					set @QUERY=@QUERY+'' end  as val ''
+					
+					set @QUERY=@QUERY+'' from ACC_DocDetails a WITH(NOLOCK)
+					join COM_DocNumData b WITH(NOLOCK) on a.Accdocdetailsid=b.Accdocdetailsid 
+					join COM_DocCCData c WITH(NOLOCK) on a.Accdocdetailsid=c.Accdocdetailsid 
+					join COM_DocTextData d WITH(NOLOCK) on a.Accdocdetailsid=d.Accdocdetailsid''	
+					 
+					set @QUERY=@QUERY+	'' where DocDate<=''+convert(nvarchar,CONVERT(float,@DocDate))+''  and statusid=369 and ''
+					
+					if(@Costcenters<>'''')
+						set @QUERY=@QUERY+	'' (CostCenterID in (''+substring(@Costcenters,0,len(@Costcenters))+'')''
+					if(@JVCC<>'''')
+					BEGIN
+						if(@Costcenters<>'''')
+							set @QUERY=@QUERY+	'' or ''
+						set @QUERY=@QUERY+	'' (CostCenterID in (''+substring(@JVCC,0,len(@JVCC))+'') and CreditAccount<0)''
+					END	
+					if(@Costcenters<>'''')
+						set @QUERY=@QUERY+'')''	
+						
+					set @QUERY=@QUERY+@Where					
+				END	
+				set @QUERY=@QUERY+'') as t select isnull(@val,0) as ''+@COLUMN
+			END	
+			ELSE IF(@LinkData=54306 or @LinkData=54307)
+				 set @QUERY=@QUERY+'' Group by CostCenterID  select @val as ''+@COLUMN
+			else
+				 set @QUERY=@QUERY+'' order by DocDate  select @val as ''+@COLUMN
+			   print @QUERY
+		 	exec(@QUERY)
+			
+		end
+	end
+
+	
+	if(@DocumentLinkDefID>0)
+	BEGIN
+		EXEC	 [dbo].[spDOC_GetLinkDetails]
+			@DocumentLinkDefID = @DocumentLinkDefID,
+			@LocationID = @LocationID,
+			@DivisionID = @DivisionID,
+			@DocDate = @DocDate,
+			@DueDate =@DueDate,
+			@DocID = @DocID,
+			@DbAcc = @DbAcc,
+			@CrAcc = @CrAcc,
+			@DimWhere =@DimWhere,
+			@UserID = @UserID,
+			@LangID = @LangID,
+			@RoleID = @RoleID
+	 END
+
+	if(@ProfileExists=1)
+	BEGIN
+		declare @ProfileCC nvarchar(max),@PXML XML,@K INT,@CNT INT,@profileid NVARCHAR(MAX)
+
+		set @ProfileCC=''''
+		SelecT @ProfileCC=prefvalue from com_documentpreferences WITH(NOLOCK) where Costcenterid=@DOCUMENTID and prefname=''DefaultProfileID''
+		
+		declare @Profiletable table(ID INT IDENTITY(1,1),profileid int) 
+		set @PXML=@ProfileCC
+		
+		INSERT INTO @Profiletable      
+		SELECT	X.value(''@ProfileID'',''INT'')
+		from @PXML.nodes(''/DimensionDefProfile/Row'') as Data(X) 
+		where (X.value(''@WEFDate'',''DateTime'') is null or X.value(''@WEFDate'',''DateTime'')<=@DocDate)
+		and (X.value(''@TillDate'',''DateTime'') is null or X.value(''@TillDate'',''DateTime'')>=@DocDate)
+
+		SELECT @I=min(ID),@COLUMNCNT = max(ID)  FROM @Profiletable
+ 
+		WHILE (@I<=@COLUMNCNT )
+		BEGIN 
+				SELECT @FeatureID = profileid FROM @Profiletable WHERE ID =  @I  			
+				set @I=@I+1
+				
+				SelecT @XML=defxml from COM_DimensionMappings WITH(NOLOCK)
+				where ProfileID=@FeatureID
+				SET @Where=''''
+				SET @Join=''''
+				
+				set @QUERY=''select ProfileID''
+				SELECT @QUERY=@QUERY+case when X.value(''@cols'',''int'')=5 THEN '' ,CreditAccount,CC5.AccountName CREDITACCOUNTNAME,CC5.AccountCode CREDITACCOUNTCODE''
+				when X.value(''@cols'',''int'')=4 THEN '' ,DebitAccount,CC4.AccountName DEBITACCOUNTNAME,CC4.AccountCode DEBITACCOUNTCODE''
+				when X.value(''@cols'',''int'')=2 THEN '' ,AccountID,CC2.AccountName''
+				when X.value(''@cols'',''int'')=3 THEN '' , ProductID,CC3.ProductName''
+				ELSE  '' , CCNID''+convert(nvarchar,X.value(''@cols'',''int'')-50000)+'',CC''+convert(nvarchar,X.value(''@cols'',''int'')-50000)+''.Name'' END
+				FROM @XML.nodes(''/XML/Row'') as Data(X)
+				where X.value(''@IsBase'',''int'')=0
+
+				SELECT @Where=@Where+case when X.value(''@cols'',''int'')=2 THEN '' and AccountID=''+isnull(CONVERT(nvarchar,@CreditAccount),''0'')
+				when X.value(''@cols'',''int'')=3 THEN '' and ProductID=''+isnull(CONVERT(nvarchar,isnull(NodeId,@NODEID)),''0'')
+				ELSE  '' and CCNID''+convert(nvarchar,X.value(''@cols'',''int'')-50000)+''=''+isnull(CONVERT(nvarchar,NodeId),0) END
+				FROM @XML.nodes(''/XML/Row'') as Data(X)
+				left join @dims a on X.value(''@cols'',''int'')=a.ccid
+				where X.value(''@IsBase'',''int'')=1
+
+				SELECT @Join=@Join+case 
+				when X.value(''@cols'',''int'')=4 THEN '' left join Acc_Accounts CC4 WITH(NOLOCK)  on CC4.AccountID=a.DebitAccount ''
+				when X.value(''@cols'',''int'')=5 THEN '' left join Acc_Accounts CC5 WITH(NOLOCK)  on CC5.AccountID=a.CreditAccount ''
+				when X.value(''@cols'',''int'')=2 THEN '' left join Acc_Accounts CC2 WITH(NOLOCK)  on CC2.AccountID=a.AccountID ''
+				when X.value(''@cols'',''int'')=3 THEN '' left join Inv_product CC3 WITH(NOLOCK)  on CC3.ProductID=a.ProductID ''
+				ELSE  '' left join ''+(select tablename from adm_features where featureid=X.value(''@cols'',''int''))+'' CC''+convert(nvarchar,X.value(''@cols'',''int'')-50000)+'' WITH(NOLOCK)  on CC''+convert(nvarchar,X.value(''@cols'',''int'')-50000)+''.NodeID=a.CCNID''+convert(nvarchar,X.value(''@cols'',''int'')-50000) END
+				FROM @XML.nodes(''/XML/Row'') as Data(X)
+				where X.value(''@IsBase'',''int'')=0
+				set @QUERY=@QUERY+'' from COM_DimensionMappings a WITH(NOLOCK) ''+@Join+'' where ProfileID=''+convert(nvarchar,@FeatureID)+@Where
+				EXEC sp_executesql @QUERY
+				print @QUERY
+		END				
+	END
+	
+	if(@COSTCENTERID>50000 and exists(select PrefValue from [COM_DocumentPreferences] WITH(NOLOCK) where CostCenterID=@DOCUMENTID and PrefName=''AddressBasedOn'' and isnull(PrefValue,''0'')<>''0'' and PrefValue=@COSTCENTERID))
+	BEGIN
+		SELECT * FROM COM_Address WITH(NOLOCK) WHERE FEATUREID=@COSTCENTERID AND FEATUREPK=@NODEID  
+	END
+	
+	
+ SET NOCOUNT OFF;
+RETURN 1
+END TRY
+BEGIN CATCH  
+	--Return exception info [Message,Number,ProcedureName,LineNumber]  
+	IF ERROR_NUMBER()=50000
+	BEGIN
+		SELECT ErrorMessage,ErrorNumber FROM COM_ErrorMessages WITH(nolock) WHERE ErrorNumber=ERROR_MESSAGE() AND LanguageID=@LangID
+	END
+	ELSE
+	BEGIN
+		SELECT ErrorMessage, ERROR_MESSAGE() AS ServerMessage,ERROR_NUMBER() as ErrorNumber, ERROR_PROCEDURE()as ProcedureName,
+		ERROR_LINE() AS ErrorLine
+		FROM COM_ErrorMessages WITH(nolock) WHERE ErrorNumber=-999 AND LanguageID=@LangID
+	END
+ SET NOCOUNT OFF  
+RETURN -999   
+END CATCH' 
+END
+GO
+

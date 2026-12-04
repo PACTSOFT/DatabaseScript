@@ -1,0 +1,10 @@
+--Sameer
+if(not exists(select 1 from sys.columns where name = 'PrintHeaderOnEachPage' and Object_ID=Object_ID('dbo.COM_BluetoothPrintingLayout')))
+begin
+	ALTER TABLE COM_BluetoothPrintingLayout ADD PrintHeaderOnEachPage bit default 0 with values;
+end
+
+if(not exists(select 1 from sys.columns where name = 'LineItemsSizePerPage' and Object_ID=Object_ID('dbo.COM_BluetoothPrintingLayout')))
+begin
+	ALTER TABLE COM_BluetoothPrintingLayout ADD LineItemsSizePerPage int;
+end

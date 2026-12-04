@@ -1,0 +1,7 @@
+--Waseem
+Delete  from [ADM_FeatureActionRoleMap] where [FeatureActionID] 
+in (SELECT [FeatureActionID] FROM ADM_FeatureAction WITH(NOLOCK)
+WHERE FeatureID>50000 AND FeatureID NOT IN (50051,50054) AND Name='ReSchedule')
+
+Delete from ADM_FeatureAction   WHERE FeatureID>50000 AND 
+FeatureID NOT IN (50051,50054) AND Name='ReSchedule'

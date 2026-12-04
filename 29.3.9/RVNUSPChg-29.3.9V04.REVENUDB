@@ -1,0 +1,82 @@
+--Sameer
+/****** Object:  StoredProcedure [dbo].[sp_SetBluetoothLayout]    Script Date: 01-12-2026 10:54:03 ******/
+IF  EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[sp_SetBluetoothLayout]') AND type in (N'P', N'PC'))
+DROP PROCEDURE [dbo].[sp_SetBluetoothLayout]
+GO
+/****** Object:  StoredProcedure [dbo].[sp_SetBluetoothLayout]    Script Date: 01-12-2026 10:54:03 ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[sp_SetBluetoothLayout]') AND type in (N'P', N'PC'))
+BEGIN
+EXEC dbo.sp_executesql @statement = N'CREATE PROCEDURE [dbo].[sp_SetBluetoothLayout] 
+@LayoutID INT,	
+@LayoutXML nvarchar(max),
+@UserName nvarchar(100), 
+@UserID INT=0,
+@LangID int=1
+AS
+BEGIN TRANSACTION  
+BEGIN TRY  
+SET NOCOUNT ON;
+		--Declaration Section
+		DECLARE @Dt float
+		SET @Dt=convert(float,getdate())--Setting Current Date
+
+		IF (@LayoutXML IS NOT NULL AND @LayoutXML <> '''')  
+		BEGIN 
+			DECLARE @XML XML
+		SET @XML=@LayoutXML
+
+		INSERT INTO COM_BluetoothPrintingLayout([CostCenterID],[Content],[Type],[Width],[PrintHeaderOnEachPage],[PrintFooterOnEachPage],[LineItemsSizePerPage],[NextPageSpaces])
+		SELECT X.value(''@CostCenterID'',''bigint''),X.value(''@Content'',''NVARCHAR(MAX)''),X.value(''@Type'',''INT''),X.value(''@Width'',''INT''),X.value(''@PrintHeaderOnEachPage'',''BIT''),X.value(''@PrintFooterOnEachPage'',''BIT''),X.value(''@LineItemsSizePerPage'',''INT''),X.value(''@NextPageSpaces'',''INT'')
+		FROM @XML.nodes(''/LayoutXML/Row'') as Data(X) 	
+		WHERE X.value(''@Action'',''NVARCHAR(10)'')=''NEW''
+
+		--If Action is MODIFY then update Attachments
+		UPDATE COM_BluetoothPrintingLayout
+		SET [CostCenterID]=X.value(''@CostCenterID'',''bigint''),
+			[Content]=X.value(''@Content'',''NVARCHAR(MAX)''),
+			[Type]=X.value(''@Type'',''INT''),
+			[PrintHeaderOnEachPage]=X.value(''@PrintHeaderOnEachPage'',''BIT''),
+			[PrintFooterOnEachPage]=X.value(''@PrintFooterOnEachPage'',''BIT''),
+			[LineItemsSizePerPage]=X.value(''@LineItemsSizePerPage'',''INT''),
+			[NextPageSpaces]=X.value(''@NextPageSpaces'',''INT''),
+			[Width]=X.value(''@Width'',''INT'')
+		FROM COM_BluetoothPrintingLayout C with(nolock)
+		INNER JOIN @XML.nodes(''/LayoutXML/Row'') as Data(X) 	
+		ON convert(INT,X.value(''@LayoutID'',''INT''))=C.LayoutID
+		WHERE X.value(''@Action'',''NVARCHAR(500)'')=''MODIFY''
+
+		--If Action is DELETE then delete Config
+		DELETE FROM COM_BluetoothPrintingLayout
+		WHERE LayoutID IN(SELECT X.value(''@LayoutID'',''INT'')
+		FROM @XML.nodes(''/LayoutXML/Row'') as Data(X)
+		WHERE X.value(''@Action'',''NVARCHAR(10)'')=''DELETE'')	
+
+		
+		END
+			SET @LayoutID=5
+		
+
+COMMIT TRANSACTION  
+SET NOCOUNT OFF;  
+SELECT ErrorMessage,ErrorNumber FROM COM_ErrorMessages WITH(nolock) 
+WHERE ErrorNumber=100 AND LanguageID=@LangID  
+RETURN @LayoutID  
+END TRY  
+BEGIN CATCH  
+	--Return exception info [Message,Number,ProcedureName,LineNumber]  
+	
+	SELECT ErrorMessage, ERROR_MESSAGE() AS ServerMessage,ERROR_NUMBER() as ErrorNumber, ERROR_PROCEDURE()as ProcedureName, ERROR_LINE() AS ErrorLine
+	FROM COM_ErrorMessages WITH(nolock) WHERE ErrorNumber=-999 AND LanguageID=@LangID
+
+	ROLLBACK TRANSACTION
+	SET NOCOUNT OFF  
+	RETURN -999   
+END CATCH
+
+' 
+END
+GO

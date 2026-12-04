@@ -1,0 +1,3 @@
+--CHARY
+
+UPDATE ADM_RibbonView set LicSIMPLE=1 where FeatureID=513

@@ -1,0 +1,24 @@
+--KHAJA
+UPDATE INV_GSTMapping SET ValueType='Seller',GSTColumnName='PrincipleID' WHERE GSTType='UAEUBL' AND GSTColumnName='PrincipleID_Payee'
+UPDATE INV_GSTMapping SET ValueType='Buyer',GSTColumnName='BeneficiaryID' WHERE GSTType='UAEUBL' AND GSTColumnName='BeneficiaryID_Payee'
+
+UPDATE INV_GSTMapping SET DefReference=4,DefColumnName='acAlpha51' WHERE GSTType='UAEUBL' AND GSTColumnName='PrincipleID' AND CostCenterID=0
+UPDATE INV_GSTMapping SET DefReference=2,DefColumnName='acAlpha64' WHERE GSTType='UAEUBL' AND GSTColumnName='BeneficiaryID' AND CostCenterID=0
+
+UPDATE INV_GSTMapping SET ValueType='Items' WHERE GSTType='UAEUBL' AND GSTColumnName='Dc_Allow_Disc'
+UPDATE INV_GSTMapping SET ValueType='Items' WHERE GSTType='UAEUBL' AND GSTColumnName='Dc_Allow_Chrg'
+
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Seller','PassportCountry_Seller',0,'',0,0,'acAlpha52',4,'CM')
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Buyer','PassportCountry_Buyer',0,'',0,0,'acAlpha65',2,'CM')
+
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Result','ASPStatus',0,'',0,0,'dcAlpha198',0,'O')
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Result','FTAStatus',0,'',0,0,'dcAlpha199',0,'O')
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Result','SubmittedBy',0,'',0,0,'dcAlpha203',0,'O')
+INSERT INTO INV_GSTMapping (GSTType,ValueType,GSTColumnName,CostCenterID,SysColumnName,IsCalc,Reference,DefColumnName,DefReference,IsRequired)
+VALUES('UAEUBL','Result','SubmittedDate',0,'',0,0,'dcAlpha204',0,'O')
+
